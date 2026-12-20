@@ -344,7 +344,10 @@ local function readChapter(item)
 			or (ep.Streams ~= nil)
 			or (type(ep.Link) == "string" and (ep.Link:lower():find("%.m3u8") or ep.Link:lower():find("%.mp4") or ep.Link:lower():find("%.mkv")))
 		if isAnime and VideoPlayer then
-			if ep.Streams then
+			local offlineStream = EpisodeSaver and EpisodeSaver.getLocalStream(ep) or nil
+			if offlineStream then
+				VideoPlayer.load(chaptersList, item, {streams = {offlineStream}})
+			elseif ep.Streams then
 				VideoPlayer.load(chaptersList, item, {streams = ep.Streams})
 			elseif parser and parser.getEpisodeStreams then
 				local pending = {}

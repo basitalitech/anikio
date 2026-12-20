@@ -4,7 +4,8 @@
 ---keep-awake ticks, and watch-progress persistence.
 VideoPlayer = {}
 
-local powerTick = System and System.powerTick or nil
+local getTime = System and System.getTime or nil
+local getBattery = System and System.getBatteryPercentage or nil
 
 local STATE = {
 	IDLE = "idle",
@@ -39,8 +40,18 @@ local osdVisible = true
 local osdTimer = nil
 local keepAwakeTimer = nil
 local autoNextTimer = nil
+local autoSaveTimer = nil
+local volFeedbackTimer = nil
+local seekFeedbackTimer = nil
+local lastTapTimer = nil
+local lastTapX = nil
 local autoNextRemaining = 0
+local volume = 100
+local volFeedbackActive = false
+local seekFeedbackText = nil
 local OSD_TIMEOUT_MS = 4000
+local AUTO_SAVE_INTERVAL_MS = 15000
+local DOUBLE_TAP_MS = 300
 
 local function formatTime(ms)
 	ms = math.max(0, math.floor(ms or 0))
@@ -151,6 +162,13 @@ local function openCurrentStream(resumeMs)
 	subTracks = s.subtitles or {}
 	loadSubtitleTrack(#subTracks > 0 and 1 or 0)
 
+	local ep = episodes[epIndex]
+	if s.durationMs and s.durationMs > 0 then
+		durationMs = s.durationMs
+	elseif ep and ep.DurationMs and ep.DurationMs > 0 and durationMs <= 0 then
+		durationMs = ep.DurationMs
+	end
+
 	errorMsg = nil
 	status = STATE.BUFFERING
 	showOsd()
@@ -160,13 +178,16 @@ local function openCurrentStream(resumeMs)
 		local ok, err = pcall(Player.open, s.url, {
 			headers = s.headers or {},
 			startMs = resumeMs or 0,
-			maxHeight = Config.MAX_VIDEO_HEIGHT or 720,
+			durationMs = durationMs or 0,
+			maxHeight = (Settings and Settings.MaxVideoHeight) or Config.MAX_VIDEO_HEIGHT or 720,
 			hwAccel = true
 		})
 		if not ok then
 			status = STATE.ERROR
 			errorMsg = "Player open failed: " .. tostring(err)
 			if ExtLog then pcall(ExtLog, errorMsg) end
+		elseif Player.setVolume then
+			pcall(Player.setVolume, volume)
 		end
 	else
 		status = STATE.ERROR
@@ -198,6 +219,22 @@ function VideoPlayer.load(epList, index, opts)
 	if not autoNextTimer then
 		autoNextTimer = Timer.new()
 	end
+	if not autoSaveTimer then
+		autoSaveTimer = Timer.new()
+	end
+	if not volFeedbackTimer then
+		volFeedbackTimer = Timer.new()
+	end
+	if not seekFeedbackTimer then
+		seekFeedbackTimer = Timer.new()
+	end
+	if not lastTapTimer then
+		lastTapTimer = Timer.new()
+	end
+	lastTapX = nil
+	volFeedbackActive = false
+	seekFeedbackText = nil
+	Timer.reset(autoSaveTimer)
 
 	-- Reclaim cover textures so SceVideodec has maximum headroom
 	if Textures and Textures.reclaim then
@@ -239,11 +276,27 @@ local function seekBy(deltaMs)
 	if Player and Player.seek then
 		pcall(Player.seek, target)
 	end
+	local sec = math.floor(deltaMs / 1000)
+	seekFeedbackText = (sec >= 0 and ("+" .. sec .. "s") or (sec .. "s"))
+	if seekFeedbackTimer then
+		Timer.reset(seekFeedbackTimer)
+	end
 	showOsd()
 end
 
+local function adjustVolume(delta)
+	volume = math.max(0, math.min(100, volume + delta))
+	if Player and Player.setVolume then
+		pcall(Player.setVolume, volume)
+	end
+	volFeedbackActive = true
+	if volFeedbackTimer then
+		Timer.reset(volFeedbackTimer)
+	end
+end
+
 local function togglePlayPause()
-	if status == STATE.PLAYING then
+	if status == STATE.PLAYING or status == STATE.BUFFERING then
 		status = STATE.PAUSED
 		if Player and Player.pause then
 			pcall(Player.pause)
@@ -269,8 +322,14 @@ local function stepEpisode(delta)
 	positionMs = episodes[epIndex].WatchedMs or 0
 	durationMs = episodes[epIndex].DurationMs or 0
 	autoNextRemaining = 0
-	if episodes[epIndex].Streams then
-		streams = Extractors.sortStreams(episodes[epIndex].Streams, Config.MAX_VIDEO_HEIGHT or 720)
+	local offlineStream = EpisodeSaver and EpisodeSaver.getLocalStream and EpisodeSaver.getLocalStream(episodes[epIndex]) or nil
+	if offlineStream then
+		streams = {offlineStream}
+		streamIdx = 1
+		pendingStreams = nil
+		openCurrentStream(positionMs)
+	elseif episodes[epIndex].Streams then
+		streams = Extractors.sortStreams(episodes[epIndex].Streams, (Settings and Settings.MaxVideoHeight) or Config.MAX_VIDEO_HEIGHT or 720)
 		streamIdx = 1
 		pendingStreams = nil
 		openCurrentStream(positionMs)
@@ -314,12 +373,16 @@ function VideoPlayer.input(oldPad, pad, oldTouch, touch)
 			end
 		end)
 		return
-	elseif pressed(SCE_CTRL_CROSS) then
+	elseif pressed(SCE_CTRL_CROSS) or (SCE_CTRL_START and pressed(SCE_CTRL_START)) then
 		togglePlayPause()
 	elseif pressed(SCE_CTRL_LEFT) then
-		seekBy(-(Config.SEEK_STEP_SECONDS or 10) * 1000)
+		seekBy(-((Settings and Settings.SeekStepSeconds) or Config.SEEK_STEP_SECONDS or 10) * 1000)
 	elseif pressed(SCE_CTRL_RIGHT) then
-		seekBy((Config.SEEK_STEP_SECONDS or 10) * 1000)
+		seekBy(((Settings and Settings.SeekStepSeconds) or Config.SEEK_STEP_SECONDS or 10) * 1000)
+	elseif pressed(SCE_CTRL_UP) then
+		adjustVolume(5)
+	elseif pressed(SCE_CTRL_DOWN) then
+		adjustVolume(-5)
 	elseif pressed(SCE_CTRL_SQUARE) then
 		-- Skip Intro (+85s default, configurable via Settings.SkipIntroSeconds)
 		seekBy(((Settings and Settings.SkipIntroSeconds) or Config.SKIP_INTRO_SECONDS or 85) * 1000)
@@ -329,10 +392,10 @@ function VideoPlayer.input(oldPad, pad, oldTouch, touch)
 		stepEpisode(1)
 	end
 
-	-- Touch: scrubber drag in bottom bar or tap to toggle OSD
+	-- Touch: scrubber drag in bottom bar, double-tap left/right edges for ±seek, or tap to toggle OSD
 	if touch and touch.x then
 		local isNew = not (oldTouch and oldTouch.x)
-		if osdVisible and touch.y >= 460 and touch.y <= 515 and touch.x >= 40 and touch.x <= 920 and durationMs > 0 then
+		if osdVisible and touch.y >= 452 and touch.y <= 505 and touch.x >= 40 and touch.x <= 920 and durationMs > 0 then
 			local ratio = math.max(0, math.min(1, (touch.x - 40) / 880))
 			positionMs = math.floor(durationMs * ratio)
 			if Player and Player.seek then
@@ -340,6 +403,23 @@ function VideoPlayer.input(oldPad, pad, oldTouch, touch)
 			end
 			showOsd()
 		elseif isNew then
+			local stepSec = (Settings and Settings.SeekStepSeconds) or Config.SEEK_STEP_SECONDS or 10
+			local dt = lastTapTimer and Timer.getTime(lastTapTimer) or 9999
+			if lastTapX and dt <= DOUBLE_TAP_MS and touch.y >= 60 and touch.y <= 440 then
+				if touch.x < 240 and lastTapX < 240 then
+					seekBy(-stepSec * 1000)
+					lastTapX = nil
+					return
+				elseif touch.x > 720 and lastTapX > 720 then
+					seekBy(stepSec * 1000)
+					lastTapX = nil
+					return
+				end
+			end
+			lastTapX = touch.x
+			if lastTapTimer then
+				Timer.reset(lastTapTimer)
+			end
 			osdVisible = not osdVisible
 			if osdVisible and osdTimer then
 				Timer.reset(osdTimer)
@@ -373,9 +453,15 @@ function VideoPlayer.update()
 		if Player.getInfo then
 			local okInfo, info = pcall(Player.getInfo)
 			if okInfo and type(info) == "table" then
-				positionMs = info.positionMs or positionMs
-				durationMs = info.durationMs or durationMs
-				bufferedMs = info.bufferedMs or bufferedMs
+				if info.positionMs and (info.positionMs > 0 or positionMs == 0) then
+					positionMs = info.positionMs
+				end
+				if info.durationMs and info.durationMs > 0 then
+					durationMs = info.durationMs
+				end
+				if info.bufferedMs and info.bufferedMs >= 0 then
+					bufferedMs = info.bufferedMs
+				end
 				if info.width and info.width > 0 then
 					videoW, videoH = info.width, info.height
 				end
@@ -395,10 +481,24 @@ function VideoPlayer.update()
 		end
 	end
 
-	-- Keep Vita screen awake during active playback
-	if status == STATE.PLAYING and powerTick and keepAwakeTimer and Timer.getTime(keepAwakeTimer) >= 15000 then
+	-- Keep Vita screen & OLED awake during active playback (belt-and-suspenders alongside luaPlayer.cpp)
+	if (status == STATE.PLAYING or status == STATE.BUFFERING) and Player and Player.keepAwake and keepAwakeTimer and Timer.getTime(keepAwakeTimer) >= 5000 then
 		Timer.reset(keepAwakeTimer)
-		pcall(powerTick)
+		pcall(Player.keepAwake)
+	end
+
+	-- Periodic watch-progress persistence for suspend/crash resilience
+	if status == STATE.PLAYING and autoSaveTimer and Timer.getTime(autoSaveTimer) >= AUTO_SAVE_INTERVAL_MS then
+		Timer.reset(autoSaveTimer)
+		saveProgress()
+	end
+
+	-- Expire transient volume / seek feedback pills
+	if volFeedbackActive and volFeedbackTimer and Timer.getTime(volFeedbackTimer) >= 1500 then
+		volFeedbackActive = false
+	end
+	if seekFeedbackText and seekFeedbackTimer and Timer.getTime(seekFeedbackTimer) >= 900 then
+		seekFeedbackText = nil
 	end
 
 	-- Auto-hide OSD while playing
@@ -472,6 +572,11 @@ function VideoPlayer.draw()
 		local w = Font.getTextWidth(FONT20, msg)
 		Graphics.fillRect(480 - w / 2 - 20, 480 + w / 2 + 20, 248, 296, Color.new(16, 18, 30, 220))
 		Font.print(FONT20, 480 - w / 2, 260, msg, Color.new(240, 244, 255))
+	elseif status == STATE.PAUSED and not PlayerSheet.isOpen() then
+		local msg = "PAUSED"
+		local w = Font.getTextWidth(FONT20, msg)
+		Graphics.fillRect(480 - w / 2 - 28, 480 + w / 2 + 28, 246, 298, Color.new(12, 14, 24, 215))
+		Font.print(FONT20, 480 - w / 2, 260, msg, Color.new(240, 244, 255))
 	elseif status == STATE.ERROR then
 		local msg = errorMsg or "Playback error"
 		Graphics.fillRect(100, 860, 210, 330, Color.new(28, 16, 24, 235))
@@ -480,42 +585,90 @@ function VideoPlayer.draw()
 		Font.print(FONT13 or FONT16, 130, 298, "Cross: Retry   Triangle: Switch Server   Circle: Back", Color.new(170, 178, 200))
 	end
 
-	-- Auto-hide OSD (top title bar + bottom scrubber & hints)
+	-- Transient seek or volume feedback pill
+	if volFeedbackActive or seekFeedbackText then
+		local fb = volFeedbackActive and ("Volume: " .. volume .. "%") or seekFeedbackText
+		local fw = Font.getTextWidth(FONT16, fb)
+		Graphics.fillRect(480 - fw / 2 - 18, 480 + fw / 2 + 18, 72, 106, Color.new(12, 14, 24, 210))
+		Font.print(FONT16, 480 - fw / 2, 79, fb, Color.new(235, 242, 255))
+	end
+
+	-- Auto-hide OSD (top title/clock/battery bar + bottom scrubber, elapsed/remaining time & hints)
 	if osdVisible then
 		local ep = episodes[epIndex]
 		local title = ep and ep.Name or ("Episode " .. epIndex)
 		Graphics.fillRect(0, 960, 0, 56, Color.new(10, 12, 22, 195))
 		Font.print(BONT16 or FONT20, 24, 16, title, Color.new(245, 248, 255))
+
+		local rightParts = {}
 		local curStream = streams[streamIdx]
 		if curStream then
-			local badge = (curStream.server or "") .. " " .. (curStream.quality or "")
+			local badge = (curStream.server or "") .. (curStream.quality and (" " .. curStream.quality) or "")
 			if activeVCodec ~= "" then
 				badge = badge .. " · " .. activeVCodec
 			end
 			if activeFps > 0 then
 				badge = badge .. " · " .. activeFps .. " fps"
 			end
-			local bw = Font.getTextWidth(FONT16, badge)
-			Font.print(FONT16, 936 - bw, 18, badge, Color.new(140, 200, 255))
+			if badge ~= "" then
+				rightParts[#rightParts + 1] = badge
+			end
+		end
+		if getTime then
+			local okT, h, mn = pcall(getTime)
+			if okT and h and mn then
+				rightParts[#rightParts + 1] = string.format("%02d:%02d", h, mn)
+			end
+		end
+		if getBattery then
+			local okB, pct = pcall(getBattery)
+			if okB and pct then
+				rightParts[#rightParts + 1] = tostring(pct) .. "%"
+			end
+		end
+		if #rightParts > 0 then
+			local rightStr = table.concat(rightParts, "   ")
+			local bw = Font.getTextWidth(FONT16, rightStr)
+			Font.print(FONT16, 936 - bw, 18, rightStr, Color.new(150, 205, 255))
 		end
 
-		Graphics.fillRect(0, 960, 444, 544, Color.new(10, 12, 22, 205))
-		-- Progress bar track
-		local bx0, bx1, by = 40, 920, 476
+		Graphics.fillRect(0, 960, 444, 544, Color.new(10, 12, 22, 210))
+		-- Progress bar track + buffered/played fill + scrubber thumb
+		local bx0, bx1, by = 40, 920, 466
 		Graphics.fillRect(bx0, bx1, by, by + 6, Color.new(70, 76, 98))
 		if durationMs > 0 then
 			local bufFrac = math.max(0, math.min(1, bufferedMs / durationMs))
 			local posFrac = math.max(0, math.min(1, positionMs / durationMs))
+			local posX = bx0 + math.floor(880 * posFrac)
 			Graphics.fillRect(bx0, bx0 + math.floor(880 * bufFrac), by, by + 6, Color.new(115, 128, 165))
-			Graphics.fillRect(bx0, bx0 + math.floor(880 * posFrac), by, by + 6, Color.new(56, 152, 255))
+			Graphics.fillRect(bx0, posX, by, by + 6, Color.new(56, 152, 255))
+			Graphics.fillRect(math.max(bx0, posX - 5), math.min(bx1, posX + 5), by - 3, by + 9, Color.new(240, 246, 255))
 		end
-		local timeStr = formatTime(positionMs) .. " / " .. formatTime(durationMs)
-		Font.print(FONT16, 40, 494, timeStr, Color.new(235, 240, 255))
-		local stateLabel = status == STATE.PAUSED and "PAUSED" or (autoNextRemaining > 0 and ("Next episode in " .. autoNextRemaining .. "s") or "PLAYING")
-		Font.print(FONT16, 220, 494, stateLabel, Color.new(160, 195, 255))
-		local hint = "X: Play/Pause  D-Pad: ±10s  Square: +85s  Triangle: Options  O: Back"
+
+		-- Option A time row: elapsed on left, remaining + total on right
+		local elapsedStr = formatTime(positionMs)
+		Font.print(FONT16, 40, 484, elapsedStr, Color.new(240, 244, 255))
+		local stateLabel = status == STATE.PAUSED and "PAUSED" or (autoNextRemaining > 0 and ("Next episode in " .. autoNextRemaining .. "s") or "")
+		if stateLabel ~= "" then
+			local ew = Font.getTextWidth(FONT16, elapsedStr)
+			Font.print(FONT16, 40 + ew + 18, 484, stateLabel, Color.new(140, 200, 255))
+		end
+		local rightTimeStr
+		if durationMs > 0 then
+			local remainingMs = math.max(0, durationMs - positionMs)
+			rightTimeStr = "-" .. formatTime(remainingMs) .. "  /  " .. formatTime(durationMs)
+		else
+			rightTimeStr = "--:--"
+		end
+		local rtw = Font.getTextWidth(FONT16, rightTimeStr)
+		Font.print(FONT16, 920 - rtw, 484, rightTimeStr, Color.new(210, 220, 240))
+
+		-- Dedicated control hints row (never overlaps timestamps)
+		local stepSec = (Settings and Settings.SeekStepSeconds) or Config.SEEK_STEP_SECONDS or 10
+		local skipSec = (Settings and Settings.SkipIntroSeconds) or Config.SKIP_INTRO_SECONDS or 85
+		local hint = string.format("X/Start: Play/Pause   D-Pad L/R: ±%ds   U/D: Vol   Square: +%ds   Triangle: Options   O: Back", stepSec, skipSec)
 		local hw = Font.getTextWidth(FONT13 or FONT16, hint)
-		Font.print(FONT13 or FONT16, 920 - hw, 496, hint, Color.new(175, 182, 204))
+		Font.print(FONT13 or FONT16, math.max(24, math.floor((960 - hw) / 2)), 516, hint, Color.new(170, 178, 202))
 	end
 
 	PlayerSheet.draw()

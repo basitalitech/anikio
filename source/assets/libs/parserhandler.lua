@@ -532,7 +532,8 @@ function ParserManager.getEpisodeStreams(episode, Table, insert)
 									server = s.server,
 									subOrDub = s.subOrDub,
 									headers = s.headers,
-									subtitles = s.subtitles
+									subtitles = s.subtitles,
+									durationMs = s.durationMs
 								}
 								safeAny[#safeAny + 1] = entry
 								if (v.height or 0) <= maxH then
@@ -546,6 +547,12 @@ function ParserManager.getEpisodeStreams(episode, Table, insert)
 							finalList[#finalList + 1] = entry
 						end
 						expanded = (#chosen > 0)
+					elseif okBody and type(body) == "string" and HLS.parseMedia then
+						-- Media playlist: compute total duration from #EXTINF tags as a reliable hint for VideoPlayer
+						local media = HLS.parseMedia(body, s.url)
+						if media and media.durationMs and media.durationMs > 0 and (not s.durationMs or s.durationMs <= 0) then
+							s.durationMs = media.durationMs
+						end
 					end
 				end
 				if not expanded then

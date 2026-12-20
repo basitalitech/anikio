@@ -1025,6 +1025,7 @@ local function settingInfo(task)
 		SkipCacheChapterChecking = Settings.SkipCacheChapterChecking, PressEdgesToChangePage = Settings.PressEdgesToChangePage,
 		LoadSummary = Settings.LoadSummary, AutoUpdateExtensions = Settings.AutoUpdateExtensions,
 		AutoDownloadNew = Settings.AutoDownloadNew, Incognito = Settings.Incognito, DataSaver = Settings.DataSaver,
+		AutoPlayNext = Settings.AutoPlayNext ~= false,
 		ReaderPageNumber = Settings.ReaderPageNumber ~= false,
 		CheckExtUpdatesAtStart = Settings.CheckExtUpdatesAtStart ~= false,
 		AppAutoUpdate = Settings.AppAutoUpdate ~= false
@@ -1089,6 +1090,12 @@ local function settingInfo(task)
 		return L()["UI_TEXT_" .. string.upper(Settings.UIFontSize or "Normal")] or (Settings.UIFontSize or "Normal")
 	elseif task == "PreloadPages" then
 		return tostring(Settings.PreloadPages or 3)
+	elseif task == "MaxVideoHeight" then
+		return tostring(Settings.MaxVideoHeight or 720) .. "p"
+	elseif task == "SkipIntroSeconds" then
+		return "+" .. tostring(Settings.SkipIntroSeconds or 85) .. "s"
+	elseif task == "SeekStepSeconds" then
+		return tostring(Settings.SeekStepSeconds or 10) .. "s"
 	elseif task == "ExtensionRepos" then
 		local n = #Extensions.getRepos()
 		return string.format(n == 1 and L().N_REPO or L().N_REPOS, n)

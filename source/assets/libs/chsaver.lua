@@ -142,6 +142,24 @@ function ChapterSaver.downloadChapter(chapter, silent)
 			if not doesDirExist(FolderPath .. k) then
 				createDirectory(FolderPath .. k)
 			end
+			-- Anime episode download (Phase 5: direct MP4 w/ Range resume or HLS segments + sidecar subs)
+			if EpisodeSaver and EpisodeSaver.isAnimeEpisode(chapter) then
+				local okEp, errEp = EpisodeSaver.downloadEpisode(chapter, FolderPath .. k)
+				if not okEp then
+					Notifications.pushUnique(tostring(errEp or Language[Settings.Language].NOTIFICATIONS.NET_PROBLEM))
+					removeDirectory(FolderPath .. k)
+					Downloading[k].Fail = true
+					Downloading[k] = nil
+					return
+				end
+				local fh = openFile(FolderPath .. k .. "/done.txt", FCREATE)
+				writeFile(fh, "1", 1)
+				closeFile(fh)
+				allKeys[k] = Downloading[k].Drive
+				ChapterSaver.save()
+				Downloading[k] = nil
+				return
+			end
 			local t = {}
 			local connection
 			local retry_get_chptrs = 0
@@ -290,11 +308,77 @@ function ChapterSaver.importManga(path)
 	}
 	local this = Downloading[path]
 	this.F = function()
+		-- Local single video file import (Anikio Phase 4A)
+		if not doesDirExist(path) and Import and Import.isVideoFile and Import.isVideoFile(path) then
+			local dirPath = path:match("(.*/)") or ""
+			local fileName = path:match(".*/(.-)$") or path
+			local entries = listDirectory(dirPath) or {}
+			local ext = Import.getExtension(fileName) or "mp4"
+			local subs = Import.findSidecarSubtitles(dirPath, fileName, entries)
+			local ep = {
+				Name = fileName:match("^(.*)%..-$") or fileName,
+				Link = path,
+				Path = path,
+				EpisodeNumber = 1,
+				Manga = Manga,
+				Streams = {{url = path, format = (ext == "m3u8") and "hls" or ext, server = "Local", quality = "Local", subtitles = subs}}
+			}
+			Cache.addManga(Manga, {ep})
+			Database.addManga(Manga)
+			ChapterSaver.save()
+			Downloading[path] = nil
+			return
+		end
 		if doesDirExist(path) then
-			-- a manga folder may hold chapter folders, .cbz/.zip chapters or the pages themselves;
-			-- loose files next to chapters (cover.jpg, info.txt…) are ignored
+			-- Check for local video series folder first (.mp4/.mkv/.ts/.m3u8 + optional season subfolders)
+			local entries = listDirectory(path) or {}
+			local videoEpisodes = {}
+			local looseCover = nil
+			if Import and Import.isVideoFile then
+				local directVideos = Import.buildEpisodeList(path, entries, Manga.Name, Manga)
+				for i = 1, #directVideos do
+					videoEpisodes[#videoEpisodes + 1] = directVideos[i]
+				end
+				-- Also scan 1 level of season/arc subfolders if no direct videos exist
+				if #videoEpisodes == 0 then
+					local subFolders = {}
+					for _, f in ipairs(entries) do
+						if f.directory then
+							subFolders[#subFolders + 1] = f
+						end
+					end
+					table.sort(subFolders, function(a, b) return naturalLess(a.name, b.name) end)
+					for _, sf in ipairs(subFolders) do
+						local subPath = path .. "/" .. sf.name
+						local subEps = Import.buildEpisodeList(subPath, listDirectory(subPath) or {}, Manga.Name, Manga)
+						for _, ep in ipairs(subEps) do
+							ep.Name = sf.name .. " - " .. ep.Name
+							ep.EpisodeNumber = #videoEpisodes + 1
+							videoEpisodes[#videoEpisodes + 1] = ep
+						end
+					end
+				end
+				for _, f in ipairs(entries) do
+					if not f.directory and isImageName(f.name) then
+						if not looseCover or string.find(string.lower(f.name), "^cover") then
+							looseCover = path .. "/" .. f.name
+						end
+					end
+				end
+			end
+			if #videoEpisodes > 0 then
+				Cache.addManga(Manga, videoEpisodes)
+				if looseCover then
+					copyFile(looseCover, "ux0:data/anikio/cache/" .. Cache.getKey(Manga) .. "/cover.image")
+				end
+				Database.addManga(Manga)
+				ChapterSaver.save()
+				Downloading[path] = nil
+				return
+			end
+			-- Legacy manga folder fallback (chapter folders, .cbz/.zip, or page images)
 			local groups = {folder = {}, package = {}, image = {}}
-			for _, f in ipairs(listDirectory(path) or {}) do
+			for _, f in ipairs(entries) do
 				if f.directory then
 					groups.folder[#groups.folder + 1] = f
 				elseif isPackageName(f.name) then

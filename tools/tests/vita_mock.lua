@@ -434,11 +434,14 @@ Keyboard = {
 Sound = {}
 
 -- Mock Anikio native FFmpeg-vita Player module for headless simulator scenarios
-local mockPlayer = { state = "idle", pos = 0, dur = 1440000, url = nil }
+local mockPlayer = { state = "idle", pos = 0, dur = 1440000, vol = 100, url = nil, keepAwakeCalls = 0 }
 Player = {
 	open = function(url, opts)
 		mockPlayer.url = url
 		mockPlayer.pos = (opts and opts.startMs) or 0
+		if opts and opts.durationMs and opts.durationMs > 0 then
+			mockPlayer.dur = opts.durationMs
+		end
 		mockPlayer.state = "playing"
 	end,
 	play = function() mockPlayer.state = "playing" end,
@@ -446,7 +449,8 @@ Player = {
 	stop = function() mockPlayer.state = "idle" end,
 	close = function() mockPlayer.state = "idle" end,
 	seek = function(ms) mockPlayer.pos = math.max(0, ms or 0) end,
-	setVolume = function() end,
+	setVolume = function(v) mockPlayer.vol = math.max(0, math.min(100, v or 100)) end,
+	keepAwake = function() mockPlayer.keepAwakeCalls = mockPlayer.keepAwakeCalls + 1 end,
 	getState = function() return mockPlayer.state end,
 	getInfo = function()
 		return {

@@ -54,6 +54,7 @@ Settings = {
 	-- Anikio player defaults
 	MaxVideoHeight = 720,
 	SkipIntroSeconds = 85,
+	SeekStepSeconds = 10,
 	AutoPlayNext = true
 }
 
@@ -139,14 +140,11 @@ local settingsListTree = {
 		"ImportNoboruParsers"
 	},
 	Reader = {
-		"ReaderOrientation",
-		"ZoomReader",
-		"ReaderDirection",
-		"DoubleTapReader",
-		"PressEdgesToChangePage",
-		"PreloadPages",
-		"Incognito",
-		"SaveImageFormat"
+		"MaxVideoHeight",
+		"SkipIntroSeconds",
+		"SeekStepSeconds",
+		"AutoPlayNext",
+		"Incognito"
 	},
 	Network = {
 		"ConnectionTime",
@@ -303,6 +301,10 @@ function settings.load()
 				setSetting(new, "Incognito", { true, false })
 				setSetting(new, "ShowFPS", { true, false })
 				setSetting(new, "UIFontSize", UI_TEXT_SIZES)
+				setSetting(new, "MaxVideoHeight", { 360, 480, 720 })
+				setSetting(new, "SkipIntroSeconds", { 30, 60, 80, 85, 90, 120 })
+				setSetting(new, "SeekStepSeconds", { 5, 10, 15, 30 })
+				setSetting(new, "AutoPlayNext", { true, false })
 				if type(new.ExtLanguages) == "table" then
 					local set = {}
 					for _, id in ipairs(SOURCE_LANG_GROUPS) do
@@ -604,6 +606,18 @@ SettingsFunctions = {
 	end,
 	Incognito = function()
 		settings.Incognito = not settings.Incognito
+	end,
+	MaxVideoHeight = function()
+		settings.MaxVideoHeight = table.next(settings.MaxVideoHeight or 720, { 360, 480, 720 })
+	end,
+	SkipIntroSeconds = function()
+		settings.SkipIntroSeconds = table.next(settings.SkipIntroSeconds or 85, { 30, 60, 80, 85, 90, 120 })
+	end,
+	SeekStepSeconds = function()
+		settings.SeekStepSeconds = table.next(settings.SeekStepSeconds or 10, { 5, 10, 15, 30 })
+	end,
+	AutoPlayNext = function()
+		settings.AutoPlayNext = not (settings.AutoPlayNext ~= false)
 	end,
 	SaveImageFormat = function()
 		settings.SaveImageFormat = table.next(settings.SaveImageFormat or "Original", { "Original", "PNG", "JPEG", "WebP" })
