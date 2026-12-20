@@ -1035,7 +1035,7 @@ function GlobalSearch.start(query)
 	GS.sel, GS.col, GS.y, GS.v, GS.free, GS.drag = 1, 1, 0, 0, false, nil
 	local pinned, others = {}, {}
 	for _, p in ipairs(GetParserList()) do
-		if p.searchManga then
+		if p.searchAnime or p.searchManga then
 			if Settings.FavouriteParsers[p.ID] then
 				pinned[#pinned + 1] = p
 			else

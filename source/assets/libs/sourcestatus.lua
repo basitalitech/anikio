@@ -67,7 +67,7 @@ local function nextStale()
 		local key = keyOf(p)
 		local r = key and load()[key]
 		local t = r and r.t or 0
-		if key and not (tried[key] and now - tried[key] < RECHECK) and p.getPopularManga and (not p.NSFW or Settings.NSFW) and (t < launchTime or now - t > RECHECK) and (not bestT or t < bestT) then
+		if key and not (tried[key] and now - tried[key] < RECHECK) and (p.getPopularAnime or p.getPopularManga) and (not p.NSFW or Settings.NSFW) and (t < launchTime or now - t > RECHECK) and (not bestT or t < bestT) then
 			best, bestT = p, t
 		end
 	end
@@ -75,7 +75,7 @@ local function nextStale()
 	-- (Browse language, else English...), so its preloaded list is the one that gets used
 	if best and best.ExtensionID and GetParserOfExtension then
 		local preferred = GetParserOfExtension(best.ExtensionID)
-		if preferred and preferred.getPopularManga and (not preferred.NSFW or Settings.NSFW) then
+		if preferred and (preferred.getPopularAnime or preferred.getPopularManga) and (not preferred.NSFW or Settings.NSFW) then
 			best = preferred
 		end
 	end

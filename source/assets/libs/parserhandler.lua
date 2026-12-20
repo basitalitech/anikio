@@ -322,7 +322,8 @@ function ParserManager.updateCounters()
 					if parser then
 						local oldChapters = Cache.loadChapters(v, true)
 						local chapters = {}
-						local ok, err = pcall(parser.getChapters, parser, v, chapters)
+						local epFn = parser.getEpisodes or parser.getChapters
+						local ok, err = pcall(epFn, parser, v, chapters)
 						if not ok then
 							Console.error(err)
 							chapters = {}

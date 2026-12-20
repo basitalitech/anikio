@@ -394,10 +394,10 @@ function CatalogModes.load(parser)
 		Name = parser.Name
 		currentFinalLetter = 1
 		currentFinalTagsData = {}
-		if parser.getPopularManga then
+		if parser.getPopularAnime or parser.getPopularManga then
 			modes[#modes + 1] = "Popular"
 		end
-		if parser.getLatestManga then
+		if parser.getLatestAnime or parser.getLatestManga then
 			modes[#modes + 1] = "Latest"
 		end
 		if parser.getAZManga then
@@ -413,7 +413,7 @@ function CatalogModes.load(parser)
 			currentTags = parser.Tags
 			currentTagsIndex = 1
 		end
-		if parser.searchManga then
+		if parser.searchAnime or parser.searchManga then
 			modes[#modes + 1] = "Search"
 		end
 		modesFade = {}
