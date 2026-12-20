@@ -200,9 +200,20 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
     AVFrame *frame = av_frame_alloc();
     std::vector<int16_t> pcmBuf(1024 * 2);
 
+    int64_t clockOriginUs = -1;
+    int64_t ptsOriginUs = 0;
+    uint64_t lastPowerTickUs = sceKernelGetProcessTimeWide();
+
     g_player.state = PlayerState::PLAYING;
 
     while (!g_player.stopRequested.load()) {
+        // Keep Vita display awake during active playback
+        uint64_t nowUs = sceKernelGetProcessTimeWide();
+        if (!g_player.paused.load() && (nowUs - lastPowerTickUs) >= 10000000ULL) {
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+            lastPowerTickUs = nowUs;
+        }
+
         int64_t seekMs = g_player.seekTargetMs.exchange(-1);
         if (seekMs >= 0) {
             g_player.state = PlayerState::BUFFERING;
@@ -210,11 +221,13 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
             avcodec_flush_buffers(vCtx);
             if (aCtx) avcodec_flush_buffers(aCtx);
             g_player.positionMs = seekMs;
+            clockOriginUs = -1;
             g_player.state = g_player.paused.load() ? PlayerState::PAUSED : PlayerState::PLAYING;
         }
 
         if (g_player.paused.load()) {
             g_player.state = PlayerState::PAUSED;
+            clockOriginUs = -1;
             sceKernelDelayThread(16000);
             continue;
         }
@@ -233,7 +246,23 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
             if (avcodec_send_packet(vCtx, pkt) == 0) {
                 while (avcodec_receive_frame(vCtx, frame) == 0) {
                     if (frame->pts != AV_NOPTS_VALUE) {
-                        g_player.positionMs = static_cast<int64_t>(frame->pts * av_q2d(vs->time_base) * 1000.0);
+                        int64_t ptsUs = static_cast<int64_t>(frame->pts * av_q2d(vs->time_base) * 1000000.0);
+                        g_player.positionMs = ptsUs / 1000;
+                        int64_t curUs = static_cast<int64_t>(sceKernelGetProcessTimeWide());
+                        if (clockOriginUs < 0) {
+                            clockOriginUs = curUs;
+                            ptsOriginUs = ptsUs;
+                        } else {
+                            int64_t targetUs = clockOriginUs + (ptsUs - ptsOriginUs);
+                            int64_t waitUs = targetUs - curUs;
+                            if (waitUs > 2000 && waitUs < 500000) {
+                                sceKernelDelayThread(static_cast<SceUInt>(waitUs));
+                            } else if (waitUs < -250000) {
+                                // Resync clock if decoder fell behind after buffering
+                                clockOriginUs = curUs;
+                                ptsOriginUs = ptsUs;
+                            }
+                        }
                     }
                     std::lock_guard<std::mutex> lk(g_player.mu);
                     uint8_t *dstData[1] = { g_player.stagingRgba.data() };
@@ -426,6 +455,6 @@ static const luaL_Reg Player_functions[] = {
 
 extern "C" void luaPlayer_init(lua_State *L) {
     lua_newtable(L);
-    luaL_setfuncs(L, Player_functions, 0);
+    luaL_register(L, nullptr, Player_functions);
     lua_setglobal(L, "Player");
 }

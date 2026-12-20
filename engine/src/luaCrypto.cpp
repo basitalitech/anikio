@@ -174,6 +174,6 @@ static const luaL_Reg CryptoNative_functions[] = {
 
 extern "C" void luaCrypto_init(lua_State *L) {
     lua_newtable(L);
-    luaL_setfuncs(L, CryptoNative_functions, 0);
+    luaL_register(L, nullptr, CryptoNative_functions);
     lua_setglobal(L, "CryptoNative");
 }

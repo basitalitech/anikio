@@ -24,7 +24,7 @@ if [ ! -d "$WORK/lpp-vita" ]; then
 fi
 
 echo "[4/4] Staging Anikio native modules (luaPlayer.cpp, luaCrypto.cpp)"
-cp "$ROOT/engine/src/luaPlayer.cpp" "$WORK/lpp-vita/source/luaPlayer.cpp"
+cp "$ROOT/engine/src/luaPlayer.cpp" "$WORK/lpp-vita/source/luaAnikioPlayer.cpp"
 cp "$ROOT/engine/src/luaCrypto.cpp" "$WORK/lpp-vita/source/luaCrypto.cpp"
 
 cat <<'EOF'
