@@ -1099,6 +1099,9 @@ local function settingInfo(task)
 	elseif task == "ExtensionRepos" then
 		local n = #Extensions.getRepos()
 		return string.format(n == 1 and L().N_REPO or L().N_REPOS, n)
+	elseif task == "MediaServers" then
+		local n = Servers and #Servers.getAll() or 0
+		return n == 1 and "1 server" or (tostring(n) .. " servers")
 	elseif task == "EditCategories" then
 		local n = #Database.getCategories()
 		return string.format(n == 1 and L().N_CATEGORY or L().N_CATEGORIES, n)

@@ -113,6 +113,7 @@ local settingsListTree = {
 	"Library",
 	"Catalogs",
 	"ExtensionsSettings",
+	"MediaServers",
 	"Reader",
 	"Controls",
 	"Network",
@@ -587,6 +588,11 @@ SettingsFunctions = {
 	end,
 	ExtensionRepos = function()
 		Screens.EXTENSIONS.repoMenu()
+	end,
+	MediaServers = function()
+		if Servers and Servers.menu then
+			Servers.menu()
+		end
 	end,
 	CheckExtUpdatesAtStart = function()
 		settings.CheckExtUpdatesAtStart = not settings.CheckExtUpdatesAtStart

@@ -44,7 +44,7 @@ Language.English = {
 	SETTINGS = {
 		SourceLanguages = "Active languages",
 		MainSettingsMenu = "More", Language = "Language", ChangeUI = "Theme", Library = "Library", Catalogs = "Browse",
-		ExtensionsSettings = "Extensions", Reader = "Player", Network = "Network", Data = "Data", Other = "Other",
+		ExtensionsSettings = "Extensions", MediaServers = "Media Servers", Reader = "Player", Network = "Network", Data = "Data", Other = "Other",
 		Controls = "Controls", About = "About",
 		LibrarySorting = "Library sorting", LibraryFilter = "Library filter", EditCategories = "Categories",
 		RefreshLibAtStart = "Refresh library at startup", AutoDownloadNew = "Download new episodes automatically",
@@ -70,7 +70,7 @@ Language.English = {
 	},
 	SETTINGS_DESCRIPTION = {
 		Library = "Sorting, filters, categories, updates", Catalogs = "Language, adult content",
-		ExtensionsSettings = "Repositories, automatic updates", Reader = "Quality, skip intro, seek step, auto-next",
+		ExtensionsSettings = "Repositories, automatic updates", MediaServers = "Jellyfin, Emby, and local HTTP / WebDAV servers", Reader = "Quality, skip intro, seek step, auto-next",
 		Network = "Timeout, image conversion, proxy", Data = "Backup, cache, storage", Other = "Fonts, notifications, details",
 		Controls = "Buttons and analog sticks", About = "Version and credits",
 		MaxVideoHeight = "Caps HLS/direct streams to stay smooth on PS Vita (<=720p)",

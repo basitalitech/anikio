@@ -123,6 +123,9 @@ local function saveProgress()
 	if Cache and Cache.saveEpisodeProgress then
 		pcall(Cache.saveEpisodeProgress, ep, positionMs, durationMs, ep.Watched)
 	end
+	if Servers and Servers.reportProgress then
+		pcall(Servers.reportProgress, ep, positionMs, durationMs, ep.Watched)
+	end
 end
 
 ---Loads a subtitle track by index (supports inline `text` or remote `url` via Threads).

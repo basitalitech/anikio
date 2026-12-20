@@ -68,6 +68,7 @@ loadlib("hls")
 loadlib("subtitles")
 loadlib("extractors")
 loadlib("epsaver")
+loadlib("servers")
 loadlib("playersheet")
 loadlib("player")
 loadlib("remoteconfig")
@@ -88,8 +89,11 @@ System = {
 	extractFromZipAsync = System.extractFromZipAsync
 }
 
--- Extensions (Otakio repository format) + legacy NOBORU parsers folder
+-- Extensions (Otakio repository format) + Self-Hosted Media Servers + legacy NOBORU parsers folder
 Extensions.loadInstalled()
+if Servers and Servers.load then
+	pcall(Servers.load)
+end
 
 local legacyPath = "ux0:data/anikio/parsers/"
 if doesDirExist(legacyPath) then

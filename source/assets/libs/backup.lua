@@ -18,14 +18,14 @@ local function copyManga(m)
 	return t
 end
 
-local AUTO_PREFIX = "otakio_auto_" -- backups made before an app update, and every few days (Settings.AutoBackup)
+local AUTO_PREFIX = "anikio_auto_" -- backups made before an app update, and every few days (Settings.AutoBackup)
 local AUTO_KEEP = 3
 
 ---Keeps only the newest AUTO_KEEP automatic backups (the user's own backups are never removed)
 local function pruneAuto()
 	local auto = {}
 	for _, f in ipairs(FS.list(DIR)) do
-		if not f.directory and f.name:find("^" .. AUTO_PREFIX) and f.name:find("%.otk$") then
+		if not f.directory and (f.name:find("^" .. AUTO_PREFIX) or f.name:find("^otakio_auto_")) and (f.name:find("%.abk$") or f.name:find("%.otk$")) then
 			auto[#auto + 1] = f.name
 		end
 	end
@@ -54,7 +54,8 @@ function Backup.create(opts)
 		historyTime = FS.loadTable(CACHE .. "history_time.dat") or {},
 		settings = {},
 		extensions = {},
-		repos = {}
+		repos = {},
+		servers = (Servers and Servers.getAll and Servers.getAll()) or {}
 	}
 	for i, m in ipairs(Database.getAll()) do
 		if canYield and i % 10 == 0 then
@@ -81,9 +82,9 @@ function Backup.create(opts)
 		end
 	end
 	FS.mkdir(DIR)
-	local name = "otakio_" .. Clock.date("%Y-%m-%d_%H%M") .. ".otk"
+	local name = "anikio_" .. Clock.date("%Y-%m-%d_%H%M") .. ".abk"
 	if auto then
-		name = AUTO_PREFIX .. Clock.date("%Y-%m-%d_%H%M%S") .. "_from-" .. Config.VERSION_NAME .. ".otk"
+		name = AUTO_PREFIX .. Clock.date("%Y-%m-%d_%H%M%S") .. "_from-" .. Config.VERSION_NAME .. ".abk"
 	end
 	local ok = FS.saveTable(DIR .. name, data)
 	if auto then
@@ -163,7 +164,17 @@ local function restore(path)
 			Settings.FavouriteParsers[k] = v
 		end
 	end
+	if data.settings then
+		for _, k in ipairs({"MaxVideoHeight", "SkipIntroSeconds", "SeekStepSeconds", "AutoPlayNext"}) do
+			if data.settings[k] ~= nil then
+				Settings[k] = data.settings[k]
+			end
+		end
+	end
 	Settings.save()
+	if type(data.servers) == "table" and #data.servers > 0 and Servers and Servers.replaceAll then
+		Servers.replaceAll(data.servers)
+	end
 	for _, url in ipairs(data.repos or {}) do
 		Extensions.addRepo(url)
 	end
@@ -198,7 +209,7 @@ end
 function Backup.restoreMenu()
 	local files = {}
 	for _, f in ipairs(FS.list(DIR)) do
-		if not f.directory and (f.name:find("%.otk$") or f.name:find("%.lua$")) then
+		if not f.directory and (f.name:find("%.abk$") or f.name:find("%.otk$") or f.name:find("%.lua$")) then
 			files[#files + 1] = f.name
 		end
 	end
