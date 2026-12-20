@@ -1,14 +1,12 @@
 /*
  * Anikio Native Video Player Module (Player.*) for lpp-vita
- * Uses FFmpeg-vita (SceVideodec hardware H.264 + OpenSSL TLS 1.3 + HLS .m3u8 + custom headers)
- * with double-buffered vita2d RGBA texture blitting and SceAudioOut playback.
- *
- * Build requirement: Link against ffmpeg-vita (libavformat, libavcodec, libswscale, libswresample,
- * libavutil) built with OpenSSL 1.1.1+ and Vita hardware H.264 (h264_vita), plus vita2d & SceAudio.
+ * Uses FFmpeg-vita (SceVideodec hardware H.264 -> RGBA + OpenSSL TLS 1.3 + HLS .m3u8 + custom headers)
+ * with double-buffered GPU-scaled vita2d textures (zero CPU scaling) and a dedicated SceAudioOut thread.
  */
 
 #include <atomic>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -42,6 +40,10 @@ enum class PlayerState {
     ERROR
 };
 
+static const int AUDIO_SAMPLES = 1024;
+static const int AUDIO_FRAME_SHORTS = AUDIO_SAMPLES * 2; // stereo S16
+static const size_t AUDIO_MAX_QUEUED_FRAMES = 24;        // ~0.5s max audio buffer
+
 struct PlayerContext {
     std::mutex mu;
     std::atomic<PlayerState> state{PlayerState::IDLE};
@@ -60,11 +62,22 @@ struct PlayerContext {
     int64_t startMs = 0;
     bool hwAccel = true;
 
-    int videoW = 0;
-    int videoH = 0;
-    vita2d_texture *tex = nullptr;
-    std::vector<uint8_t> stagingRgba;
-    bool frameDirty = false;
+    // Double-buffered GPU textures (allocated on main thread, written to back buffer by worker)
+    std::atomic<int> reqW{0};
+    std::atomic<int> reqH{0};
+    int texW = 0;
+    int texH = 0;
+    vita2d_texture *tex[2] = {nullptr, nullptr};
+    std::atomic<int> frontIdx{0};
+    std::atomic<bool> texReady{false};
+    std::atomic<bool> hasFrame{false};
+    std::mutex texMu; // guards texture allocation/destruction only
+
+    // Dedicated audio queue + thread (prevents sceAudioOutOutput from blocking video decode)
+    std::mutex audioMu;
+    std::deque<std::vector<int16_t>> audioQueue;
+    std::vector<int16_t> audioAccum;
+    SceUID audioThread = -1;
 
     SceUID workerThread = -1;
 };
@@ -87,6 +100,55 @@ static const char *stateToString(PlayerState st) {
 static int interruptCallback(void *opaque) {
     auto *ctx = static_cast<PlayerContext *>(opaque);
     return ctx->stopRequested.load() ? 1 : 0;
+}
+
+static int audioWorker(SceSize /*args*/, void * /*argp*/) {
+    int port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, AUDIO_SAMPLES, 48000, SCE_AUDIO_OUT_MODE_STEREO);
+    if (port < 0) return 0;
+
+    std::vector<int16_t> silence(AUDIO_FRAME_SHORTS, 0);
+    while (!g_player.stopRequested.load()) {
+        if (g_player.paused.load()) {
+            sceKernelDelayThread(12000);
+            continue;
+        }
+        std::vector<int16_t> chunk;
+        {
+            std::lock_guard<std::mutex> lk(g_player.audioMu);
+            if (!g_player.audioQueue.empty()) {
+                chunk = std::move(g_player.audioQueue.front());
+                g_player.audioQueue.pop_front();
+            }
+        }
+        if (!chunk.empty()) {
+            sceAudioOutOutput(port, chunk.data());
+        } else {
+            sceKernelDelayThread(6000);
+        }
+    }
+    sceAudioOutReleasePort(port);
+    return 0;
+}
+
+static void pushAudioSamples(const int16_t *pcm, int numSamplesStereo) {
+    if (numSamplesStereo <= 0) return;
+    std::lock_guard<std::mutex> lk(g_player.audioMu);
+    const size_t nShorts = static_cast<size_t>(numSamplesStereo) * 2;
+    g_player.audioAccum.insert(g_player.audioAccum.end(), pcm, pcm + nShorts);
+    while (g_player.audioAccum.size() >= AUDIO_FRAME_SHORTS) {
+        if (g_player.audioQueue.size() >= AUDIO_MAX_QUEUED_FRAMES) {
+            g_player.audioQueue.pop_front();
+        }
+        std::vector<int16_t> block(g_player.audioAccum.begin(), g_player.audioAccum.begin() + AUDIO_FRAME_SHORTS);
+        g_player.audioQueue.push_back(std::move(block));
+        g_player.audioAccum.erase(g_player.audioAccum.begin(), g_player.audioAccum.begin() + AUDIO_FRAME_SHORTS);
+    }
+}
+
+static void clearAudioQueue() {
+    std::lock_guard<std::mutex> lk(g_player.audioMu);
+    g_player.audioQueue.clear();
+    g_player.audioAccum.clear();
 }
 
 static int playerWorker(SceSize /*args*/, void * /*argp*/) {
@@ -147,10 +209,11 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
         if (!ctx) return false;
         avcodec_parameters_to_context(ctx, vs->codecpar);
         if (isHw) {
-            // Request hardware YUV->RGBA conversion directly from SceVideodec
+            // Hardware SceVideodec YUV->RGBA8888 conversion (zero CPU sws_scale!)
             ctx->pix_fmt = AV_PIX_FMT_RGBA;
         } else {
-            ctx->thread_count = 2;
+            ctx->thread_count = 3;
+            ctx->skip_loop_filter = AVDISCARD_NONREF;
         }
         if (avcodec_open2(ctx, codec, nullptr) == 0) {
             vCtx = ctx;
@@ -177,19 +240,30 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
 
     AVCodecContext *aCtx = nullptr;
     SwrContext *swr = nullptr;
-    int audioPort = -1;
     if (aStream >= 0) {
         AVStream *as = fmtCtx->streams[aStream];
-        const AVCodec *aCodec = avcodec_find_decoder(as->codecpar->codec_id);
+        const AVCodec *aCodec = nullptr;
+        if (as->codecpar->codec_id == AV_CODEC_ID_AAC) {
+            aCodec = avcodec_find_decoder_by_name("aac_vita");
+        }
+        if (!aCodec) {
+            aCodec = avcodec_find_decoder(as->codecpar->codec_id);
+        }
         if (aCodec) {
             aCtx = avcodec_alloc_context3(aCodec);
             avcodec_parameters_to_context(aCtx, as->codecpar);
             if (avcodec_open2(aCtx, aCodec, nullptr) == 0) {
-                audioPort = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, 1024, 48000, SCE_AUDIO_OUT_MODE_STEREO);
                 swr = swr_alloc_set_opts(nullptr, AV_CH_LAYOUT_STEREO, AV_SAMPLE_FMT_S16, 48000,
                     aCtx->channel_layout ? aCtx->channel_layout : av_get_default_channel_layout(aCtx->channels),
                     aCtx->sample_fmt, aCtx->sample_rate, 0, nullptr);
                 swr_init(swr);
+                g_player.audioThread = sceKernelCreateThread("anikio_audio", audioWorker, 0x100000F0, 0x20000, 0, 0, nullptr);
+                if (g_player.audioThread >= 0) {
+                    sceKernelStartThread(g_player.audioThread, 0, nullptr);
+                }
+            } else {
+                avcodec_free_context(&aCtx);
+                aCtx = nullptr;
             }
         }
     }
@@ -201,14 +275,13 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
         av_seek_frame(fmtCtx, -1, g_player.startMs * (AV_TIME_BASE / 1000), AVSEEK_FLAG_BACKWARD);
     }
 
-    // Lazily initialize scaler & staging buffer on the first decoded frame (HLS pix_fmt/dims may be unknown before decode)
+    // Only allocate sws if decoder outputs non-RGBA (software fallback). Never CPU-scale!
     SwsContext *sws = nullptr;
     int curSrcW = 0, curSrcH = 0, curSrcFmt = AV_PIX_FMT_NONE;
-    int outW = 0, outH = 0;
 
     AVPacket *pkt = av_packet_alloc();
     AVFrame *frame = av_frame_alloc();
-    std::vector<int16_t> pcmBuf(1024 * 2);
+    std::vector<int16_t> pcmScratch(4096 * 2);
 
     int64_t clockOriginUs = -1;
     int64_t ptsOriginUs = 0;
@@ -217,7 +290,6 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
     g_player.state = PlayerState::PLAYING;
 
     while (!g_player.stopRequested.load()) {
-        // Keep Vita display awake during active playback
         uint64_t nowUs = sceKernelGetProcessTimeWide();
         if (!g_player.paused.load() && (nowUs - lastPowerTickUs) >= 10000000ULL) {
             sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
@@ -227,6 +299,7 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
         int64_t seekMs = g_player.seekTargetMs.exchange(-1);
         if (seekMs >= 0) {
             g_player.state = PlayerState::BUFFERING;
+            clearAudioQueue();
             av_seek_frame(fmtCtx, -1, seekMs * (AV_TIME_BASE / 1000), AVSEEK_FLAG_BACKWARD);
             avcodec_flush_buffers(vCtx);
             if (aCtx) avcodec_flush_buffers(aCtx);
@@ -248,7 +321,7 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
             break;
         }
         if (ret < 0) {
-            sceKernelDelayThread(10000);
+            sceKernelDelayThread(5000);
             continue;
         }
 
@@ -268,43 +341,55 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
                             if (waitUs > 2000 && waitUs < 500000) {
                                 sceKernelDelayThread(static_cast<SceUInt>(waitUs));
                             } else if (waitUs < -250000) {
-                                // Resync clock if decoder fell behind after buffering
                                 clockOriginUs = curUs;
                                 ptsOriginUs = ptsUs;
                             }
                         }
                     }
+
                     if (frame->width > 0 && frame->height > 0 && frame->format != AV_PIX_FMT_NONE) {
                         if (frame->width != curSrcW || frame->height != curSrcH || frame->format != curSrcFmt) {
                             curSrcW = frame->width;
                             curSrcH = frame->height;
                             curSrcFmt = frame->format;
-                            outW = curSrcW > 960 ? 960 : curSrcW;
-                            outH = curSrcH > 544 ? 544 : curSrcH;
                             if (sws) { sws_freeContext(sws); sws = nullptr; }
-                            if (!(curSrcFmt == AV_PIX_FMT_RGBA && outW == curSrcW && outH == curSrcH)) {
+                            if (curSrcFmt != AV_PIX_FMT_RGBA) {
                                 sws = sws_getContext(curSrcW, curSrcH, static_cast<AVPixelFormat>(curSrcFmt),
-                                                     outW, outH, AV_PIX_FMT_RGBA, SWS_FAST_BILINEAR,
+                                                     curSrcW, curSrcH, AV_PIX_FMT_RGBA, SWS_POINT,
                                                      nullptr, nullptr, nullptr);
                             }
-                            std::lock_guard<std::mutex> lk(g_player.mu);
-                            g_player.videoW = outW;
-                            g_player.videoH = outH;
-                            g_player.stagingRgba.assign(static_cast<size_t>(outW) * outH * 4, 0);
+                            g_player.texReady = false;
+                            g_player.reqW = curSrcW;
+                            g_player.reqH = curSrcH;
                         }
-                        std::lock_guard<std::mutex> lk(g_player.mu);
-                        if (curSrcFmt == AV_PIX_FMT_RGBA && outW == curSrcW && outH == curSrcH) {
-                            const size_t rowBytes = static_cast<size_t>(outW) * 4;
-                            for (int row = 0; row < outH; ++row) {
-                                std::memcpy(g_player.stagingRgba.data() + row * rowBytes,
-                                            frame->data[0] + row * frame->linesize[0], rowBytes);
+
+                        // Wait briefly for main thread to allocate double-buffered GPU textures
+                        if (g_player.texReady.load()) {
+                            std::lock_guard<std::mutex> tlk(g_player.texMu);
+                            int back = 1 - g_player.frontIdx.load();
+                            vita2d_texture *dstTex = g_player.tex[back];
+                            if (dstTex && g_player.texW == curSrcW && g_player.texH == curSrcH) {
+                                uint8_t *dst = static_cast<uint8_t *>(vita2d_texture_get_datap(dstTex));
+                                const unsigned int stride = vita2d_texture_get_stride(dstTex);
+                                if (curSrcFmt == AV_PIX_FMT_RGBA) {
+                                    const size_t rowBytes = static_cast<size_t>(curSrcW) * 4;
+                                    if (static_cast<int>(stride) == frame->linesize[0]) {
+                                        std::memcpy(dst, frame->data[0], static_cast<size_t>(curSrcH) * stride);
+                                    } else {
+                                        for (int row = 0; row < curSrcH; ++row) {
+                                            std::memcpy(dst + row * stride, frame->data[0] + row * frame->linesize[0], rowBytes);
+                                        }
+                                    }
+                                    g_player.frontIdx = back;
+                                    g_player.hasFrame = true;
+                                } else if (sws) {
+                                    uint8_t *dstData[1] = { dst };
+                                    int dstLinesize[1] = { static_cast<int>(stride) };
+                                    sws_scale(sws, frame->data, frame->linesize, 0, curSrcH, dstData, dstLinesize);
+                                    g_player.frontIdx = back;
+                                    g_player.hasFrame = true;
+                                }
                             }
-                            g_player.frameDirty = true;
-                        } else if (sws) {
-                            uint8_t *dstData[1] = { g_player.stagingRgba.data() };
-                            int dstLinesize[1] = { outW * 4 };
-                            sws_scale(sws, frame->data, frame->linesize, 0, curSrcH, dstData, dstLinesize);
-                            g_player.frameDirty = true;
                         }
                     }
                 }
@@ -312,12 +397,17 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
         } else if (aCtx && pkt->stream_index == aStream) {
             if (avcodec_send_packet(aCtx, pkt) == 0) {
                 while (avcodec_receive_frame(aCtx, frame) == 0) {
-                    if (swr && audioPort >= 0) {
-                        uint8_t *outPtr[1] = { reinterpret_cast<uint8_t *>(pcmBuf.data()) };
-                        int samples = swr_convert(swr, outPtr, 1024,
+                    if (swr) {
+                        int maxOut = av_rescale_rnd(swr_get_delay(swr, aCtx->sample_rate) + frame->nb_samples,
+                                                    48000, aCtx->sample_rate, AV_ROUND_UP);
+                        if (maxOut * 2 > static_cast<int>(pcmScratch.size())) {
+                            pcmScratch.resize(static_cast<size_t>(maxOut) * 2);
+                        }
+                        uint8_t *outPtr[1] = { reinterpret_cast<uint8_t *>(pcmScratch.data()) };
+                        int samples = swr_convert(swr, outPtr, maxOut,
                             const_cast<const uint8_t **>(frame->data), frame->nb_samples);
                         if (samples > 0) {
-                            sceAudioOutOutput(audioPort, pcmBuf.data());
+                            pushAudioSamples(pcmScratch.data(), samples);
                         }
                     }
                 }
@@ -330,7 +420,6 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
     av_packet_free(&pkt);
     if (sws) sws_freeContext(sws);
     if (swr) swr_free(&swr);
-    if (audioPort >= 0) sceAudioOutReleasePort(audioPort);
     if (aCtx) avcodec_free_context(&aCtx);
     avcodec_free_context(&vCtx);
     avformat_close_input(&fmtCtx);
@@ -344,11 +433,27 @@ static void stopWorkerLocked() {
         sceKernelDeleteThread(g_player.workerThread);
         g_player.workerThread = -1;
     }
-    if (g_player.tex) {
-        vita2d_free_texture(g_player.tex);
-        g_player.tex = nullptr;
+    if (g_player.audioThread >= 0) {
+        sceKernelWaitThreadEnd(g_player.audioThread, nullptr, nullptr);
+        sceKernelDeleteThread(g_player.audioThread);
+        g_player.audioThread = -1;
     }
-    g_player.frameDirty = false;
+    clearAudioQueue();
+    {
+        std::lock_guard<std::mutex> tlk(g_player.texMu);
+        for (int i = 0; i < 2; ++i) {
+            if (g_player.tex[i]) {
+                vita2d_free_texture(g_player.tex[i]);
+                g_player.tex[i] = nullptr;
+            }
+        }
+        g_player.texW = 0;
+        g_player.texH = 0;
+        g_player.reqW = 0;
+        g_player.reqH = 0;
+        g_player.texReady = false;
+        g_player.hasFrame = false;
+    }
     g_player.state = PlayerState::IDLE;
 }
 
@@ -433,44 +538,49 @@ static int lua_player_get_info(lua_State *L) {
     lua_pushnumber(L, static_cast<double>(g_player.positionMs.load())); lua_setfield(L, -2, "positionMs");
     lua_pushnumber(L, static_cast<double>(g_player.durationMs.load())); lua_setfield(L, -2, "durationMs");
     lua_pushnumber(L, static_cast<double>(g_player.bufferedMs.load())); lua_setfield(L, -2, "bufferedMs");
+    lua_pushinteger(L, g_player.reqW.load()); lua_setfield(L, -2, "width");
+    lua_pushinteger(L, g_player.reqH.load()); lua_setfield(L, -2, "height");
     std::lock_guard<std::mutex> lk(g_player.mu);
-    lua_pushinteger(L, g_player.videoW); lua_setfield(L, -2, "width");
-    lua_pushinteger(L, g_player.videoH); lua_setfield(L, -2, "height");
     lua_pushstring(L, g_player.lastError.c_str()); lua_setfield(L, -2, "error");
     return 1;
 }
 
-// Player.draw(x, y, w, h) — call inside Graphics.initBlend()..termBlend()
+// Player.draw(x, y, w, h) — GPU-scales the front texture directly on SGX543 (zero CPU scaling)
 static int lua_player_draw(lua_State *L) {
     float x = static_cast<float>(luaL_optnumber(L, 1, 0));
     float y = static_cast<float>(luaL_optnumber(L, 2, 0));
     float w = static_cast<float>(luaL_optnumber(L, 3, 960));
     float h = static_cast<float>(luaL_optnumber(L, 4, 544));
 
-    std::lock_guard<std::mutex> lk(g_player.mu);
-    if (g_player.videoW <= 0 || g_player.videoH <= 0) {
+    int rw = g_player.reqW.load();
+    int rh = g_player.reqH.load();
+    if (rw <= 0 || rh <= 0) {
         return 0;
     }
-    if (!g_player.tex ||
-        static_cast<int>(vita2d_texture_get_width(g_player.tex)) != g_player.videoW ||
-        static_cast<int>(vita2d_texture_get_height(g_player.tex)) != g_player.videoH) {
-        if (g_player.tex) vita2d_free_texture(g_player.tex);
-        g_player.tex = vita2d_create_empty_texture_format(
-            g_player.videoW, g_player.videoH, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR);
-    }
-    if (g_player.tex && g_player.frameDirty) {
-        uint8_t *dst = static_cast<uint8_t *>(vita2d_texture_get_datap(g_player.tex));
-        const unsigned int stride = vita2d_texture_get_stride(g_player.tex);
-        const size_t rowBytes = static_cast<size_t>(g_player.videoW) * 4;
-        for (int row = 0; row < g_player.videoH; ++row) {
-            std::memcpy(dst + row * stride, g_player.stagingRgba.data() + row * rowBytes, rowBytes);
+
+    // Allocate double-buffered textures once on main thread when dimensions change
+    if (!g_player.texReady.load() || g_player.texW != rw || g_player.texH != rh) {
+        std::lock_guard<std::mutex> tlk(g_player.texMu);
+        for (int i = 0; i < 2; ++i) {
+            if (g_player.tex[i]) {
+                vita2d_free_texture(g_player.tex[i]);
+                g_player.tex[i] = nullptr;
+            }
+            g_player.tex[i] = vita2d_create_empty_texture_format(
+                rw, rh, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR);
         }
-        g_player.frameDirty = false;
+        g_player.texW = rw;
+        g_player.texH = rh;
+        g_player.texReady = (g_player.tex[0] != nullptr && g_player.tex[1] != nullptr);
     }
-    if (g_player.tex) {
-        float sx = w / static_cast<float>(g_player.videoW);
-        float sy = h / static_cast<float>(g_player.videoH);
-        vita2d_draw_texture_scale(g_player.tex, x, y, sx, sy);
+
+    if (g_player.hasFrame.load() && g_player.texReady.load()) {
+        vita2d_texture *front = g_player.tex[g_player.frontIdx.load()];
+        if (front) {
+            float sx = w / static_cast<float>(g_player.texW);
+            float sy = h / static_cast<float>(g_player.texH);
+            vita2d_draw_texture_scale(front, x, y, sx, sy);
+        }
     }
     return 0;
 }

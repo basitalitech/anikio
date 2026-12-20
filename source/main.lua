@@ -505,7 +505,7 @@ local function update()
 	local lx, ly = Controls.readLeftAnalog()
 	local rx, ry = Controls.readRightAnalog()
 	local stick = math.abs(lx - 128) > 40 or math.abs(ly - 128) > 40 or math.abs(rx - 128) > 40 or math.abs(ry - 128) > 40
-	Perf.update(fade > 0 or pad ~= 0 or touch.x ~= nil or stick or Threads.isDownloadRunning() or ParserManager.isBusy()
+	Perf.update(AppMode == PLAYER or fade > 0 or pad ~= 0 or touch.x ~= nil or stick or Threads.isDownloadRunning() or ParserManager.isBusy()
 		or ChapterSaver.is_download_running() or Extensions.isWorking() or AppUpdate.isBusy() or FontWarmup.isActive())
 end
 
