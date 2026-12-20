@@ -16,6 +16,7 @@
 #include <psp2/audioout.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/sysmodule.h>
 #include <vita2d.h>
 
 extern "C" {
@@ -106,6 +107,8 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
     av_dict_set(&opts, "reconnect_streamed", "1", 0);
     av_dict_set(&opts, "reconnect_delay_max", "5", 0);
     av_dict_set(&opts, "rw_timeout", "15000000", 0);
+    av_dict_set(&opts, "tls_verify", "0", 0);
+    av_dict_set(&opts, "http_persistent", "1", 0);
 
     int ret = avformat_open_input(&fmtCtx, g_player.url.c_str(), nullptr, &opts);
     av_dict_free(&opts);
@@ -137,21 +140,37 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
     }
 
     AVStream *vs = fmtCtx->streams[vStream];
-    const AVCodec *vCodec = nullptr;
+    AVCodecContext *vCtx = nullptr;
+    auto openVideoDecoder = [&](const AVCodec *codec, bool isHw) -> bool {
+        if (!codec) return false;
+        AVCodecContext *ctx = avcodec_alloc_context3(codec);
+        if (!ctx) return false;
+        avcodec_parameters_to_context(ctx, vs->codecpar);
+        if (isHw) {
+            // Request hardware YUV->RGBA conversion directly from SceVideodec
+            ctx->pix_fmt = AV_PIX_FMT_RGBA;
+        } else {
+            ctx->thread_count = 2;
+        }
+        if (avcodec_open2(ctx, codec, nullptr) == 0) {
+            vCtx = ctx;
+            return true;
+        }
+        avcodec_free_context(&ctx);
+        return false;
+    };
+
+    bool openedV = false;
     if (g_player.hwAccel && vs->codecpar->codec_id == AV_CODEC_ID_H264) {
-        vCodec = avcodec_find_decoder_by_name("h264_vita");
+        openedV = openVideoDecoder(avcodec_find_decoder_by_name("h264_vita"), true);
     }
-    if (!vCodec) {
-        vCodec = avcodec_find_decoder(vs->codecpar->codec_id);
+    if (!openedV) {
+        openedV = openVideoDecoder(avcodec_find_decoder(vs->codecpar->codec_id), false);
     }
-    AVCodecContext *vCtx = avcodec_alloc_context3(vCodec);
-    avcodec_parameters_to_context(vCtx, vs->codecpar);
-    vCtx->thread_count = 2;
-    if (avcodec_open2(vCtx, vCodec, nullptr) < 0) {
+    if (!openedV || !vCtx) {
         std::lock_guard<std::mutex> lk(g_player.mu);
         g_player.lastError = "video decoder open failed";
         g_player.state = PlayerState::ERROR;
-        avcodec_free_context(&vCtx);
         avformat_close_input(&fmtCtx);
         return 0;
     }
@@ -182,19 +201,10 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
         av_seek_frame(fmtCtx, -1, g_player.startMs * (AV_TIME_BASE / 1000), AVSEEK_FLAG_BACKWARD);
     }
 
-    // Cap decoded upload size to Vita screen (960x544) to save VRAM & bandwidth
-    const int outW = vCtx->width > 960 ? 960 : vCtx->width;
-    const int outH = vCtx->height > 544 ? 544 : vCtx->height;
-    SwsContext *sws = sws_getContext(vCtx->width, vCtx->height, vCtx->pix_fmt,
-                                     outW, outH, AV_PIX_FMT_RGBA, SWS_FAST_BILINEAR,
-                                     nullptr, nullptr, nullptr);
-
-    {
-        std::lock_guard<std::mutex> lk(g_player.mu);
-        g_player.videoW = outW;
-        g_player.videoH = outH;
-        g_player.stagingRgba.assign(static_cast<size_t>(outW) * outH * 4, 0);
-    }
+    // Lazily initialize scaler & staging buffer on the first decoded frame (HLS pix_fmt/dims may be unknown before decode)
+    SwsContext *sws = nullptr;
+    int curSrcW = 0, curSrcH = 0, curSrcFmt = AV_PIX_FMT_NONE;
+    int outW = 0, outH = 0;
 
     AVPacket *pkt = av_packet_alloc();
     AVFrame *frame = av_frame_alloc();
@@ -264,11 +274,39 @@ static int playerWorker(SceSize /*args*/, void * /*argp*/) {
                             }
                         }
                     }
-                    std::lock_guard<std::mutex> lk(g_player.mu);
-                    uint8_t *dstData[1] = { g_player.stagingRgba.data() };
-                    int dstLinesize[1] = { outW * 4 };
-                    sws_scale(sws, frame->data, frame->linesize, 0, vCtx->height, dstData, dstLinesize);
-                    g_player.frameDirty = true;
+                    if (frame->width > 0 && frame->height > 0 && frame->format != AV_PIX_FMT_NONE) {
+                        if (frame->width != curSrcW || frame->height != curSrcH || frame->format != curSrcFmt) {
+                            curSrcW = frame->width;
+                            curSrcH = frame->height;
+                            curSrcFmt = frame->format;
+                            outW = curSrcW > 960 ? 960 : curSrcW;
+                            outH = curSrcH > 544 ? 544 : curSrcH;
+                            if (sws) { sws_freeContext(sws); sws = nullptr; }
+                            if (!(curSrcFmt == AV_PIX_FMT_RGBA && outW == curSrcW && outH == curSrcH)) {
+                                sws = sws_getContext(curSrcW, curSrcH, static_cast<AVPixelFormat>(curSrcFmt),
+                                                     outW, outH, AV_PIX_FMT_RGBA, SWS_FAST_BILINEAR,
+                                                     nullptr, nullptr, nullptr);
+                            }
+                            std::lock_guard<std::mutex> lk(g_player.mu);
+                            g_player.videoW = outW;
+                            g_player.videoH = outH;
+                            g_player.stagingRgba.assign(static_cast<size_t>(outW) * outH * 4, 0);
+                        }
+                        std::lock_guard<std::mutex> lk(g_player.mu);
+                        if (curSrcFmt == AV_PIX_FMT_RGBA && outW == curSrcW && outH == curSrcH) {
+                            const size_t rowBytes = static_cast<size_t>(outW) * 4;
+                            for (int row = 0; row < outH; ++row) {
+                                std::memcpy(g_player.stagingRgba.data() + row * rowBytes,
+                                            frame->data[0] + row * frame->linesize[0], rowBytes);
+                            }
+                            g_player.frameDirty = true;
+                        } else if (sws) {
+                            uint8_t *dstData[1] = { g_player.stagingRgba.data() };
+                            int dstLinesize[1] = { outW * 4 };
+                            sws_scale(sws, frame->data, frame->linesize, 0, curSrcH, dstData, dstLinesize);
+                            g_player.frameDirty = true;
+                        }
+                    }
                 }
             }
         } else if (aCtx && pkt->stream_index == aStream) {
@@ -454,6 +492,13 @@ static const luaL_Reg Player_functions[] = {
 } // namespace
 
 extern "C" void luaPlayer_init(lua_State *L) {
+    static bool initialized = false;
+    if (!initialized) {
+        sceSysmoduleLoadModule(SCE_SYSMODULE_AVCDEC);
+        sceSysmoduleLoadModule(SCE_SYSMODULE_AUDIOCODEC);
+        avformat_network_init();
+        initialized = true;
+    }
     lua_newtable(L);
     luaL_register(L, nullptr, Player_functions);
     lua_setglobal(L, "Player");

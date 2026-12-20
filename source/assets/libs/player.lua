@@ -132,6 +132,7 @@ local function openCurrentStream(resumeMs)
 	showOsd()
 
 	if Player and Player.open then
+		if ExtLog then pcall(ExtLog, "player open: " .. tostring(s.url)) end
 		local ok, err = pcall(Player.open, s.url, {
 			headers = s.headers or {},
 			startMs = resumeMs or 0,
@@ -141,6 +142,7 @@ local function openCurrentStream(resumeMs)
 		if not ok then
 			status = STATE.ERROR
 			errorMsg = "Player open failed: " .. tostring(err)
+			if ExtLog then pcall(ExtLog, errorMsg) end
 		end
 	else
 		status = STATE.ERROR
@@ -338,6 +340,7 @@ function VideoPlayer.update()
 
 	-- Sync state from native FFmpeg-vita Player when present
 	if Player and Player.getState and status ~= STATE.IDLE and status ~= STATE.RESOLVING then
+		local prevStatus = status
 		local ok, st = pcall(Player.getState)
 		if ok and st then
 			status = st
@@ -355,6 +358,9 @@ function VideoPlayer.update()
 					errorMsg = info.error
 				end
 			end
+		end
+		if status ~= prevStatus and ExtLog then
+			pcall(ExtLog, "player state: " .. tostring(prevStatus) .. " -> " .. tostring(status) .. (errorMsg and (" (" .. tostring(errorMsg) .. ")") or ""))
 		end
 	end
 
@@ -430,8 +436,8 @@ function VideoPlayer.draw()
 	drawSubtitles()
 
 	-- Center status / error banner
-	if status == STATE.BUFFERING or status == STATE.RESOLVING then
-		local msg = status == STATE.RESOLVING and "Resolving stream..." or "Buffering..."
+	if status == "opening" or status == STATE.BUFFERING or status == STATE.RESOLVING then
+		local msg = status == STATE.RESOLVING and "Resolving stream..." or (status == "opening" and "Opening stream..." or "Buffering...")
 		local w = Font.getTextWidth(FONT20, msg)
 		Graphics.fillRect(480 - w / 2 - 20, 480 + w / 2 + 20, 248, 296, Color.new(16, 18, 30, 220))
 		Font.print(FONT20, 480 - w / 2, 260, msg, Color.new(240, 244, 255))

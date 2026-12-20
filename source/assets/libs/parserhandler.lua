@@ -512,8 +512,40 @@ function ParserManager.getEpisodeStreams(episode, Table, insert)
 				end
 			end
 			local sorted = Extractors.sortStreams(resolved, Config.MAX_VIDEO_HEIGHT or 720)
-			for i = 1, #sorted do
-				Table[i] = sorted[i]
+			-- Expand HLS master playlists into explicit Vita-safe variants (<= 720p H.264) when Http is available
+			local finalList = {}
+			for _, s in ipairs(sorted) do
+				local expanded = false
+				if s.format == "hls" and Http and Http.get and HLS and HLS.parseMaster then
+					local okBody, body = pcall(Http.get, s.url, s.headers)
+					if okBody and type(body) == "string" and HLS.isMaster(body) then
+						local master = HLS.parseMaster(body, s.url)
+						if #master.variants > 0 then
+							for _, v in ipairs(master.variants) do
+								if v.vitaSafe ~= false then
+									finalList[#finalList + 1] = {
+										url = v.url,
+										quality = v.name or (v.height > 0 and (v.height .. "p") or s.quality),
+										height = v.height,
+										format = "hls",
+										server = s.server,
+										subOrDub = s.subOrDub,
+										headers = s.headers,
+										subtitles = s.subtitles
+									}
+								end
+							end
+							expanded = (#finalList > 0)
+						end
+					end
+				end
+				if not expanded then
+					finalList[#finalList + 1] = s
+				end
+			end
+			finalList = Extractors.sortStreams(finalList, Config.MAX_VIDEO_HEIGHT or 720)
+			for i = 1, #finalList do
+				Table[i] = finalList[i]
 			end
 		end,
 		Table = Table,
