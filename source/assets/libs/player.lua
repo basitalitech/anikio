@@ -31,6 +31,7 @@ local positionMs = 0
 local durationMs = 0
 local bufferedMs = 0
 local videoW, videoH = 960, 544
+local activeVCodec, activeFps = "", 0
 
 local osdVisible = true
 local osdTimer = nil
@@ -354,6 +355,12 @@ function VideoPlayer.update()
 				if info.width and info.width > 0 then
 					videoW, videoH = info.width, info.height
 				end
+				if info.vCodec and info.vCodec ~= "" then
+					activeVCodec = info.vCodec
+				end
+				if info.fps then
+					activeFps = info.fps
+				end
 				if info.error and info.error ~= "" then
 					errorMsg = info.error
 				end
@@ -458,6 +465,12 @@ function VideoPlayer.draw()
 		local curStream = streams[streamIdx]
 		if curStream then
 			local badge = (curStream.server or "") .. " " .. (curStream.quality or "")
+			if activeVCodec ~= "" then
+				badge = badge .. " · " .. activeVCodec
+			end
+			if activeFps > 0 then
+				badge = badge .. " · " .. activeFps .. " fps"
+			end
 			local bw = Font.getTextWidth(FONT16, badge)
 			Font.print(FONT16, 936 - bw, 18, badge, Color.new(140, 200, 255))
 		end
