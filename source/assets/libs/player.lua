@@ -23,6 +23,8 @@ local streamIdx = 1
 local subTracks = {}
 local subIdx = 0
 local subCues = {}
+local subDownloadBuf = nil
+local subDownloadFormat = nil
 
 local pendingStreams = nil
 local status = STATE.IDLE
@@ -112,6 +114,31 @@ local function saveProgress()
 	end
 end
 
+---Loads a subtitle track by index (supports inline `text` or remote `url` via Threads).
+local function loadSubtitleTrack(idx)
+	subIdx = idx or 0
+	subCues = {}
+	subDownloadBuf = nil
+	subDownloadFormat = nil
+	if subIdx <= 0 or not subTracks[subIdx] then
+		return
+	end
+	local tr = subTracks[subIdx]
+	if type(tr.text) == "string" and tr.text ~= "" then
+		VideoPlayer.setSubtitleText(tr.text, tr.url or tr.format)
+	elseif type(tr.url) == "string" and tr.url ~= "" and Threads and Threads.insertTask then
+		subDownloadBuf = { string = "" }
+		subDownloadFormat = tr.format or tr.url
+		Threads.insertTask("anikio_sub_" .. tostring(tr.url), {
+			Type = "StringRequest",
+			Link = tr.url,
+			Table = subDownloadBuf,
+			Index = "string",
+			Priority = Threads.HIGH
+		})
+	end
+end
+
 ---Starts playback of the currently selected stream candidate.
 local function openCurrentStream(resumeMs)
 	local s = streams[streamIdx]
@@ -122,11 +149,7 @@ local function openCurrentStream(resumeMs)
 		return
 	end
 	subTracks = s.subtitles or {}
-	subIdx = #subTracks > 0 and 1 or 0
-	subCues = {}
-	if subIdx > 0 and subTracks[subIdx].text then
-		VideoPlayer.setSubtitleText(subTracks[subIdx].text, subTracks[subIdx].url or subTracks[subIdx].format)
-	end
+	loadSubtitleTrack(#subTracks > 0 and 1 or 0)
 
 	errorMsg = nil
 	status = STATE.BUFFERING
@@ -287,12 +310,7 @@ function VideoPlayer.input(oldPad, pad, oldTouch, touch)
 				streamIdx = val
 				openCurrentStream(positionMs)
 			elseif action == "subtitle" then
-				subIdx = val
-				if subIdx == 0 then
-					subCues = {}
-				elseif subTracks[subIdx] and subTracks[subIdx].text then
-					VideoPlayer.setSubtitleText(subTracks[subIdx].text, subTracks[subIdx].url or subTracks[subIdx].format)
-				end
+				loadSubtitleTrack(val)
 			end
 		end)
 		return
@@ -331,6 +349,12 @@ function VideoPlayer.input(oldPad, pad, oldTouch, touch)
 end
 
 function VideoPlayer.update()
+	-- Apply remote subtitle once Threads finishes downloading it
+	if subDownloadBuf and type(subDownloadBuf.string) == "string" and subDownloadBuf.string ~= "" then
+		VideoPlayer.setSubtitleText(subDownloadBuf.string, subDownloadFormat)
+		subDownloadBuf = nil
+	end
+
 	-- Check if async ParserManager.getEpisodeStreams finished resolving
 	if status == STATE.RESOLVING and pendingStreams and pendingStreams.Done then
 		streams = Extractors.sortStreams(pendingStreams, Config.MAX_VIDEO_HEIGHT or 720)

@@ -18,3 +18,6 @@ engine/*.bin
 
 # Anikio native engine build staging
 engine/_build/
+
+# Local-only test extensions (untracked)
+local_extensions/
