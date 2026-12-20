@@ -45,9 +45,9 @@ enum class PlayerState {
 
 static const int AUDIO_SAMPLES = 1024;
 static const int AUDIO_FRAME_SHORTS = AUDIO_SAMPLES * 2;
-static const size_t MAX_VIDEO_PKTS = 120; // ~4-5s of 24fps video buffered ahead of Wi-Fi jitter
-static const size_t MAX_AUDIO_PKTS = 180; // ~4s of AAC audio
-static const size_t PREBUF_VIDEO_PKTS = 18;
+static const size_t MAX_VIDEO_PKTS = 240; // ~4s at 60fps, ~10s at 24fps anime
+static const size_t MAX_AUDIO_PKTS = 240; // ~5s of AAC audio
+static const size_t PREBUF_VIDEO_PKTS = 36;
 
 struct QueuedPacket {
     AVPacket *pkt;
@@ -257,6 +257,7 @@ static int videoDecodeWorker(SceSize /*args*/, void * /*argp*/) {
 
     uint64_t fpsWindowStart = sceKernelGetProcessTimeWide();
     int fpsCount = 0;
+    int consecutiveDrops = 0;
 
     while (!g_player.stopRequested.load()) {
         if (g_player.paused.load() || g_player.state.load() == PlayerState::BUFFERING) {
@@ -293,9 +294,13 @@ static int videoDecodeWorker(SceSize /*args*/, void * /*argp*/) {
                         int64_t diffUs = ptsUs - masterUs;
                         if (diffUs > 4000 && diffUs < 500000) {
                             sceKernelDelayThread(static_cast<SceUInt>(diffUs));
-                        } else if (diffUs < -80000) {
-                            // Behind audio clock: skip texture upload for this frame to catch up smoothly
+                            consecutiveDrops = 0;
+                        } else if (diffUs < -80000 && g_player.hasFrame.load() && consecutiveDrops < 1) {
+                            // Behind audio clock: skip at most 1 consecutive upload so video stays visible
                             dropUpload = true;
+                            ++consecutiveDrops;
+                        } else {
+                            consecutiveDrops = 0;
                         }
                     } else {
                         int64_t curUs = static_cast<int64_t>(sceKernelGetProcessTimeWide());
