@@ -1,0 +1,161 @@
+---Otakio themes (Material 3 inspired, tuned for the Vita OLED/LCD screens).
+---Old NOBORU keys are kept so every legacy screen keeps working.
+local C = Color.new
+
+local function theme(t)
+	-- legacy aliases
+	t.COLOR_LEFT_BACK = t.COLOR_RAIL
+	t.COLOR_SELECTED = t.COLOR_SURFACE2
+	t.COLOR_PANEL = t.COLOR_SURFACE
+	t.COLOR_LABEL = t.COLOR_ACCENT
+	t.COLOR_SELECTOR = t.COLOR_ACCENT
+	t.COLOR_ICON_EXTRACT = t.COLOR_FONT
+	t.COLOR_COVER = t.COLOR_COVER or t.COLOR_SURFACE2
+	return t
+end
+
+Themes = {
+	Otakio = theme {
+		THEME_IS_DARK = true,
+		COLOR_BACK = C(20, 13, 34),
+		COLOR_RAIL = C(27, 17, 45),
+		COLOR_SURFACE = C(36, 24, 58),
+		COLOR_SURFACE2 = C(52, 36, 80),
+		COLOR_FONT = C(240, 234, 250),
+		COLOR_SUBFONT = C(168, 152, 198),
+		COLOR_ACCENT = C(168, 120, 255),
+		COLOR_ACCENT_SOFT = C(74, 46, 124),
+		COLOR_ON_ACCENT = C(255, 255, 255),
+		COLOR_DIVIDER = C(48, 33, 72),
+		COLOR_COVER = C(44, 30, 68),
+		COLOR_SUCCESS = C(80, 200, 140),
+		COLOR_WARNING = C(255, 180, 70),
+		COLOR_DANGER = C(240, 80, 100)
+	},
+	AMOLED = theme {
+		THEME_IS_DARK = true,
+		COLOR_BACK = C(0, 0, 0),
+		COLOR_RAIL = C(8, 8, 10),
+		COLOR_SURFACE = C(16, 16, 20),
+		COLOR_SURFACE2 = C(34, 34, 42),
+		COLOR_FONT = C(240, 240, 240),
+		COLOR_SUBFONT = C(150, 150, 160),
+		COLOR_ACCENT = C(0, 200, 255),
+		COLOR_ACCENT_SOFT = C(0, 66, 90),
+		COLOR_ON_ACCENT = C(0, 0, 0),
+		COLOR_DIVIDER = C(40, 40, 48),
+		COLOR_COVER = C(24, 24, 30),
+		COLOR_SUCCESS = C(80, 220, 140),
+		COLOR_WARNING = C(255, 190, 60),
+		COLOR_DANGER = C(255, 70, 90)
+	},
+	Dark = theme {
+		THEME_IS_DARK = true,
+		COLOR_BACK = C(18, 18, 18),
+		COLOR_RAIL = C(26, 26, 26),
+		COLOR_SURFACE = C(32, 32, 32),
+		COLOR_SURFACE2 = C(48, 48, 48),
+		COLOR_FONT = C(255, 255, 255),
+		COLOR_SUBFONT = C(150, 150, 150),
+		COLOR_ACCENT = C(80, 145, 255),
+		COLOR_ACCENT_SOFT = C(36, 62, 112),
+		COLOR_ON_ACCENT = C(255, 255, 255),
+		COLOR_DIVIDER = C(50, 50, 50),
+		COLOR_SUCCESS = C(80, 200, 120),
+		COLOR_WARNING = C(255, 180, 70),
+		COLOR_DANGER = C(230, 70, 80)
+	},
+	Sakura = theme {
+		THEME_IS_DARK = false,
+		COLOR_BACK = C(255, 247, 250),
+		COLOR_RAIL = C(252, 232, 240),
+		COLOR_SURFACE = C(255, 255, 255),
+		COLOR_SURFACE2 = C(250, 222, 234),
+		COLOR_FONT = C(50, 30, 40),
+		COLOR_SUBFONT = C(128, 92, 108),
+		COLOR_ACCENT = C(224, 72, 130),
+		COLOR_ACCENT_SOFT = C(250, 205, 225),
+		COLOR_ON_ACCENT = C(255, 255, 255),
+		COLOR_DIVIDER = C(240, 215, 225),
+		COLOR_SUCCESS = C(40, 160, 100),
+		COLOR_WARNING = C(220, 140, 30),
+		COLOR_DANGER = C(210, 50, 70),
+		COLOR_COVER = C(240, 200, 215)
+	},
+	Light = theme {
+		THEME_IS_DARK = false,
+		COLOR_BACK = C(243, 243, 248),
+		COLOR_RAIL = C(232, 232, 241),
+		COLOR_SURFACE = C(255, 255, 255),
+		COLOR_SURFACE2 = C(222, 222, 234),
+		COLOR_FONT = C(20, 20, 28),
+		COLOR_SUBFONT = C(110, 110, 125),
+		COLOR_ACCENT = C(88, 80, 220),
+		COLOR_ACCENT_SOFT = C(218, 215, 255),
+		COLOR_ON_ACCENT = C(255, 255, 255),
+		COLOR_DIVIDER = C(218, 218, 228),
+		COLOR_SUCCESS = C(30, 150, 90),
+		COLOR_WARNING = C(210, 130, 20),
+		COLOR_DANGER = C(200, 40, 60),
+		COLOR_COVER = C(200, 200, 215)
+	},
+	Ocean = theme {
+		THEME_IS_DARK = true,
+		COLOR_BACK = C(10, 22, 34),
+		COLOR_RAIL = C(14, 30, 46),
+		COLOR_SURFACE = C(18, 38, 58),
+		COLOR_SURFACE2 = C(28, 54, 80),
+		COLOR_FONT = C(230, 242, 250),
+		COLOR_SUBFONT = C(130, 160, 185),
+		COLOR_ACCENT = C(60, 200, 210),
+		COLOR_ACCENT_SOFT = C(20, 70, 85),
+		COLOR_ON_ACCENT = C(5, 25, 35),
+		COLOR_DIVIDER = C(30, 52, 74),
+		COLOR_COVER = C(24, 46, 68),
+		COLOR_SUCCESS = C(80, 210, 150),
+		COLOR_WARNING = C(250, 190, 80),
+		COLOR_DANGER = C(245, 95, 105)
+	},
+	Matcha = theme {
+		THEME_IS_DARK = true,
+		COLOR_BACK = C(18, 22, 18),
+		COLOR_RAIL = C(24, 30, 24),
+		COLOR_SURFACE = C(30, 38, 30),
+		COLOR_SURFACE2 = C(44, 56, 44),
+		COLOR_FONT = C(232, 240, 228),
+		COLOR_SUBFONT = C(145, 162, 140),
+		COLOR_ACCENT = C(140, 205, 100),
+		COLOR_ACCENT_SOFT = C(45, 70, 35),
+		COLOR_ON_ACCENT = C(15, 30, 10),
+		COLOR_DIVIDER = C(44, 54, 44),
+		COLOR_COVER = C(38, 48, 38),
+		COLOR_SUCCESS = C(120, 210, 120),
+		COLOR_WARNING = C(240, 190, 80),
+		COLOR_DANGER = C(235, 90, 90)
+	},
+	Crimson = theme {
+		THEME_IS_DARK = true,
+		COLOR_BACK = C(22, 14, 16),
+		COLOR_RAIL = C(32, 18, 22),
+		COLOR_SURFACE = C(40, 24, 28),
+		COLOR_SURFACE2 = C(60, 34, 40),
+		COLOR_FONT = C(245, 232, 234),
+		COLOR_SUBFONT = C(175, 140, 146),
+		COLOR_ACCENT = C(235, 70, 90),
+		COLOR_ACCENT_SOFT = C(90, 30, 40),
+		COLOR_ON_ACCENT = C(255, 255, 255),
+		COLOR_DIVIDER = C(60, 36, 42),
+		COLOR_SUCCESS = C(90, 200, 130),
+		COLOR_WARNING = C(250, 180, 70),
+		COLOR_DANGER = C(255, 128, 70), -- orange-red: the accent is already red
+		COLOR_COVER = C(52, 30, 36)
+	}
+}
+
+local themes = {"Otakio", "AMOLED", "Dark", "Ocean", "Matcha", "Crimson", "Sakura", "Light"}
+
+---@return table
+---Gives list of all available themes
+function GetThemes()
+	return themes
+end

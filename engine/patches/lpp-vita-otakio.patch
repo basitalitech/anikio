@@ -1,0 +1,4216 @@
+diff --git a/Makefile b/Makefile
+index 14cb9bc..e59b5c9 100644
+--- a/Makefile
++++ b/Makefile
+@@ -3,13 +3,13 @@ SOURCES		:= source/resources source/include/ftp source/include/autovpk source/in
+ 			
+ INCLUDES	:= include
+ 
+-LIBS = -lcurl -lssl -lcrypto -lvorbisfile -lvorbis -logg -lsndfile -lvita2d -lSceLibKernel_stub -lScePvf_stub \
++LIBS = -lcurl -lssl -lcrypto -lvorbisfile -lvorbis -logg -lsndfile -lFLAC -lmp3lame -lvorbisenc -lvorbis -logg -lvita2d -lSceLibKernel_stub -lScePvf_stub \
+ 	-lSceJpegEnc_stub -lSceAppMgr_stub -lSceCtrl_stub -lSceTouch_stub -lSceMotion_stub \
+ 	-lScePromoterUtil_stub -lm -lSceNet_stub -lSceNetCtl_stub -lSceAppUtil_stub -lScePgf_stub \
+-	-ljpeg -lfreetype -lc -lScePower_stub -lSceCommonDialog_stub -lpng16 -lz -lSceCamera_stub \
++	-ljpeg -lfreetype -lbz2 -lc -lScePower_stub -lSceCommonDialog_stub -lpng16 -lz -lSceCamera_stub \
+ 	-lspeexdsp -lmpg123 -lSceAudio_stub -lSceGxm_stub -lSceDisplay_stub -lSceShellSvc_stub \
+-	-lopusfile -lopus -lSceHttp_stub -lSceAudioIn_stub -lluajit -ldl -ltaihen_stub  -lSceSysmodule_stub \
+-	-lSceVideodec_stub -lSceShutterSound_stub -lSceSsl_stub
++	-lopusfile -lopus -lSceHttp_stub -lSceAudioIn_stub -lavif -ldav1d -lwebp -lsharpyuv -lluajit-5.1 -ltaihen_stub  -lSceSysmodule_stub \
++	-lSceVideodec_stub -lSceShutterSound_stub -lSceSsl_stub -lzstd -lz -lpthread
+ 
+ CFILES   := $(foreach dir,$(SOURCES), $(wildcard $(dir)/*.c))
+ CPPFILES   := $(foreach dir,$(SOURCES), $(wildcard $(dir)/*.cpp))
+@@ -19,11 +19,12 @@ OBJS     := $(addsuffix .o,$(BINFILES)) $(CFILES:.c=.o) $(CPPFILES:.cpp=.o) sour
+ PREFIX  = arm-vita-eabi
+ CC      = $(PREFIX)-gcc
+ CXX      = $(PREFIX)-g++
+-CFLAGS  = -fno-lto -g -Wl,-q -O2 -DWANT_FASTWAV -DHAVE_LIBSPEEXDSP \
++V2D_DIR ?= $(CURDIR)/../libvita2d/libvita2d
++CFLAGS  = -I$(VITASDK)/arm-vita-eabi/include/opus -D_GNU_SOURCE -include string.h -I$(V2D_DIR)/include -L$(V2D_DIR) -I$(VITASDK)/arm-vita-eabi/include/luajit-2.1 -DSKIP_ERROR_HANDLING -fno-lto -fno-optimize-sibling-calls -g -Wl,-q -O2 -DWANT_FASTWAV -DHAVE_LIBSPEEXDSP \
+ 		-DHAVE_LIBSNDFILE -DHAVE_MPG123 -DWANT_FMMIDI=1 -DWANT_FASTAIFF \
+ 		-DUSE_AUDIO_RESAMPLER -DHAVE_OGGVORBIS -DHAVE_OPUSFILE \
+ 		-DSQLITE_OS_OTHER=1 -DSQLITE_TEMP_STORE=3 -DSQLITE_THREADSAFE=0
+-CXXFLAGS  = $(CFLAGS) -fno-exceptions -std=gnu++11 -fpermissive
++CXXFLAGS  = $(CFLAGS) -fno-exceptions -std=gnu++11 -fpermissive -Werror=return-type
+ ASFLAGS = $(CFLAGS)
+ 
+ 
+diff --git a/source/include/Archives.c b/source/include/Archives.c
+index 5dcd982..078bb63 100644
+--- a/source/include/Archives.c
++++ b/source/include/Archives.c
+@@ -1024,20 +1024,36 @@ int ZipExtractCurrentFile(Zip *zip, int *nopath, const char *password, const cha
+ 		if(err != _ZIP_OK)
+ 			printf("Error with zipfile in ZipOpenCurrentFile\n");
+ 		
+-		sprintf(extract_path,"%s/%s",path, writeFilename);
++		snprintf(extract_path, sizeof(extract_path), "%s/%s", path, writeFilename);
+ 		fout = fopen(extract_path, "wb");
+ 
+-		if((fout == NULL) && ((*nopath) == 0) && (filenameWithoutPath != (char *)filenameinzip))
++		if(fout == NULL)
+ 		{
+-			char c = *(filenameWithoutPath - 1);
+-			*(filenameWithoutPath - 1) = '\0';
+-			sceIoMkdir(writeFilename, 0777);
+-			*(filenameWithoutPath - 1) = c;
+-			fout = fopen(writeFilename, "wb");
++			// zips without entries for their folders (common in .cbz): create every parent folder of the full
++			// output path, then try again (the old code created the folder relative to the current directory)
++			char *slash;
++			for(slash = extract_path + strlen(path) + 1; *slash; slash++)
++			{
++				if(*slash == '/' || *slash == '\\')
++				{
++					char c = *slash;
++					*slash = '\0';
++					sceIoMkdir(extract_path, 0777);
++					*slash = c;
++				}
++			}
++			fout = fopen(extract_path, "wb");
+ 		}
+ 
+ 		if(fout == NULL)
+-			printf("Error opening file\n");
++		{
++			// never write to a NULL FILE*: skip this file, keep extracting the others
++			printf("Error opening file %s\n", extract_path);
++			ZipCloseCurrentFile(zip);
++			if(buffer)
++				FreePatch(buffer);
++			return _ZIP_OK;
++		}
+ 			
+ 		void* extractBuffer = buffer;
+ 		unsigned int remainingSize = buffersize;
+diff --git a/source/include/avif_pic.c b/source/include/avif_pic.c
+new file mode 100644
+index 0000000..9cb0224
+--- /dev/null
++++ b/source/include/avif_pic.c
+@@ -0,0 +1,240 @@
++// Otakio: native AVIF support for piclib (libavif + dav1d). Some sites serve pages and covers only as AVIF, which used
++// to go through an image-converting proxy. The decoded YUV planes are converted straight into the texture, sampling
++// only the pixels the texture keeps (a region and/or 1/2, 1/4, 1/8 scale), so no full-size RGBA copy is ever made.
++#include <vitasdk.h>
++#include <vita2d.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdbool.h>
++#include <avif/avif.h>
++
++#define AVIF_MAX_TEXTURE_SIZE 4096
++
++int is_AVIF_file(const char *filename)
++{
++	unsigned char head[32];
++	SceUID fd = sceIoOpen(filename, SCE_O_RDONLY, 0777);
++	if (fd < 0)
++		return 0;
++	int n = sceIoRead(fd, head, sizeof(head));
++	sceIoClose(fd);
++	if (n < 16 || memcmp(head + 4, "ftyp", 4) != 0)
++		return 0;
++	// the major brand, or a compatible brand listed in the same box
++	for (int i = 8; i + 4 <= n; i += 4)
++		if (memcmp(head + i, "avif", 4) == 0 || memcmp(head + i, "avis", 4) == 0)
++			return 1;
++	return 0;
++}
++
++static unsigned char *avif_read_whole(const char *filename, size_t *size)
++{
++	SceUID fd = sceIoOpen(filename, SCE_O_RDONLY, 0777);
++	if (fd < 0)
++		return NULL;
++	SceOff len = sceIoLseek(fd, 0, SCE_SEEK_END);
++	sceIoLseek(fd, 0, SCE_SEEK_SET);
++	if (len <= 0 || len > 48 * 1024 * 1024)
++	{
++		sceIoClose(fd);
++		return NULL;
++	}
++	unsigned char *buf = (unsigned char *)malloc((size_t)len);
++	if (!buf)
++	{
++		sceIoClose(fd);
++		return NULL;
++	}
++	size_t got = 0;
++	while (got < (size_t)len)
++	{
++		int r = sceIoRead(fd, buf + got, (SceSize)((size_t)len - got));
++		if (r <= 0)
++			break;
++		got += (size_t)r;
++	}
++	sceIoClose(fd);
++	if (got != (size_t)len)
++	{
++		free(buf);
++		return NULL;
++	}
++	*size = got;
++	return buf;
++}
++
++static avifDecoder *avif_open(const unsigned char *data, size_t size)
++{
++	avifDecoder *decoder = avifDecoderCreate();
++	if (!decoder)
++		return NULL;
++	decoder->maxThreads = 2;
++	decoder->strictFlags = AVIF_STRICT_DISABLED;
++	decoder->ignoreExif = AVIF_TRUE;
++	decoder->ignoreXMP = AVIF_TRUE;
++	if (avifDecoderSetIOMemory(decoder, data, size) != AVIF_RESULT_OK || avifDecoderParse(decoder) != AVIF_RESULT_OK)
++	{
++		avifDecoderDestroy(decoder);
++		return NULL;
++	}
++	return decoder;
++}
++
++void get_AVIF_resolution(const char *filename, int *dest_width, int *dest_height)
++{
++	size_t size = 0;
++	unsigned char *data = avif_read_whole(filename, &size);
++	if (!data)
++		return;
++	avifDecoder *decoder = avif_open(data, size);
++	if (decoder)
++	{
++		*dest_width = (int)decoder->image->width;
++		*dest_height = (int)decoder->image->height;
++		avifDecoderDestroy(decoder);
++	}
++	free(data);
++}
++
++static int avif_denom(int width, int height, int level)
++{
++	float sw = (float)width / AVIF_MAX_TEXTURE_SIZE, sh = (float)height / AVIF_MAX_TEXTURE_SIZE;
++	float scale = sw > sh ? sw : sh;
++	if (scale < level)
++		scale = (float)level;
++	if (scale <= 1.f)
++		return 1;
++	if (scale <= 2.f)
++		return 2;
++	if (scale <= 4.f)
++		return 4;
++	if (scale <= 8.f)
++		return 8;
++	return 0;
++}
++
++static inline uint8_t clamp8(int v)
++{
++	return v < 0 ? 0 : (v > 255 ? 255 : (uint8_t)v);
++}
++
++// region x,y,width,height of the image (width 0: all of it), kept at 1/denom
++static vita2d_texture *avif_decode(const unsigned char *data, size_t size, int x, int y, int width, int height, int level)
++{
++	avifDecoder *decoder = avif_open(data, size);
++	if (!decoder)
++		return NULL;
++	vita2d_texture *texture = NULL;
++	avifImage *img = decoder->image;
++	if (width == 0)
++	{
++		x = 0;
++		y = 0;
++		width = (int)img->width;
++		height = (int)img->height;
++	}
++	int denom = avif_denom(width, height, level);
++	if (denom && x >= 0 && y >= 0 && x + width <= (int)img->width && y + height <= (int)img->height &&
++		avifDecoderNextImage(decoder) == AVIF_RESULT_OK && img->depth == 8)
++	{
++		int tw = width / denom, th = height / denom;
++		if (tw > 0 && th > 0)
++			texture = vita2d_create_empty_texture(tw, th);
++		if (texture)
++		{
++			// Y'CbCr -> RGB, 16.16 fixed point. Unspecified matrices are read as BT.601, like libavif does.
++			float kr = 0.299f, kb = 0.114f;
++			if (img->matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_BT709)
++			{
++				kr = 0.2126f;
++				kb = 0.0722f;
++			}
++			else if (img->matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_BT2020_NCL || img->matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_BT2020_CL)
++			{
++				kr = 0.2627f;
++				kb = 0.0593f;
++			}
++			float kg = 1.f - kr - kb;
++			bool full = img->yuvRange == AVIF_RANGE_FULL;
++			float ys = full ? 1.f : 255.f / 219.f, cs = full ? 1.f : 255.f / 224.f;
++			int yoff = full ? 0 : 16;
++			int fy = (int)(ys * 65536), fcr_r = (int)(2.f * (1.f - kr) * cs * 65536), fcb_b = (int)(2.f * (1.f - kb) * cs * 65536);
++			int fcb_g = (int)(2.f * kb * (1.f - kb) / kg * cs * 65536), fcr_g = (int)(2.f * kr * (1.f - kr) / kg * cs * 65536);
++			int sx = 0, sy = 0;
++			bool mono = img->yuvFormat == AVIF_PIXEL_FORMAT_YUV400;
++			if (img->yuvFormat == AVIF_PIXEL_FORMAT_YUV420)
++				sx = sy = 1;
++			else if (img->yuvFormat == AVIF_PIXEL_FORMAT_YUV422)
++				sx = 1;
++			bool identity = img->matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_IDENTITY;
++			uint8_t *Y = img->yuvPlanes[AVIF_CHAN_Y], *U = img->yuvPlanes[AVIF_CHAN_U], *V = img->yuvPlanes[AVIF_CHAN_V];
++			uint32_t yr = img->yuvRowBytes[AVIF_CHAN_Y], ur = img->yuvRowBytes[AVIF_CHAN_U], vr = img->yuvRowBytes[AVIF_CHAN_V];
++			uint8_t *A = img->alphaPlane;
++			uint32_t ar = img->alphaRowBytes;
++			uint8_t *dst = (uint8_t *)vita2d_texture_get_datap(texture);
++			unsigned int stride = vita2d_texture_get_stride(texture);
++			for (int j = 0; j < th; j++)
++			{
++				int py = y + j * denom;
++				uint8_t *out = dst + (size_t)j * stride;
++				uint8_t *yrow = Y + (size_t)py * yr;
++				uint8_t *urow = mono ? NULL : U + (size_t)(py >> sy) * ur;
++				uint8_t *vrow = mono ? NULL : V + (size_t)(py >> sy) * vr;
++				uint8_t *arow = A ? A + (size_t)py * ar : NULL;
++				for (int i = 0; i < tw; i++, out += 4)
++				{
++					int px = x + i * denom;
++					int r, g, b;
++					if (mono)
++					{
++						r = g = b = clamp8(((yrow[px] - yoff) * fy) >> 16);
++					}
++					else if (identity)
++					{
++						g = yrow[px];
++						b = urow[px >> sx];
++						r = vrow[px >> sx];
++					}
++					else
++					{
++						int yy = (yrow[px] - yoff) * fy;
++						int cb = urow[px >> sx] - 128, cr = vrow[px >> sx] - 128;
++						r = clamp8((yy + cr * fcr_r) >> 16);
++						g = clamp8((yy - cb * fcb_g - cr * fcr_g) >> 16);
++						b = clamp8((yy + cb * fcb_b) >> 16);
++					}
++					out[0] = (uint8_t)r;
++					out[1] = (uint8_t)g;
++					out[2] = (uint8_t)b;
++					out[3] = arow ? arow[px] : 255; // libavif keeps alpha in full range
++				}
++			}
++		}
++	}
++	avifDecoderDestroy(decoder);
++	return texture;
++}
++
++vita2d_texture *load_AVIF_file_downscaled(const char *filename, int level)
++{
++	size_t size = 0;
++	unsigned char *data = avif_read_whole(filename, &size);
++	if (!data)
++		return NULL;
++	vita2d_texture *texture = avif_decode(data, size, 0, 0, 0, 0, level);
++	free(data);
++	return texture;
++}
++
++vita2d_texture *load_AVIF_file_part(const char *filename, int x, int y, int width, int height)
++{
++	if (x < 0 || y < 0 || width <= 0 || height <= 0)
++		return NULL;
++	size_t size = 0;
++	unsigned char *data = avif_read_whole(filename, &size);
++	if (!data)
++		return NULL;
++	vita2d_texture *texture = avif_decode(data, size, x, y, width, height, 1);
++	free(data);
++	return texture;
++}
+diff --git a/source/include/dl_stubs.c b/source/include/dl_stubs.c
+new file mode 100644
+index 0000000..ed1f29e
+--- /dev/null
++++ b/source/include/dl_stubs.c
+@@ -0,0 +1,5 @@
++#include <stddef.h>
++void *dlopen(const char *file, int mode) { (void)file; (void)mode; return NULL; }
++void *dlsym(void *handle, const char *name) { (void)handle; (void)name; return NULL; }
++int dlclose(void *handle) { (void)handle; return 0; }
++char *dlerror(void) { return (char *)"dynamic libraries are not supported"; }
+diff --git a/source/include/imgconv.c b/source/include/imgconv.c
+new file mode 100755
+index 0000000..ede02e6
+--- /dev/null
++++ b/source/include/imgconv.c
+@@ -0,0 +1,171 @@
++/* Otakio: converts a page image (JPEG, PNG or WebP) to JPEG, PNG or WebP at full resolution.
++ * Decoding happens in main memory (no GPU texture size limit). Used by "Save image". */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <setjmp.h>
++#include <jpeglib.h>
++#include <png.h>
++#include <webp/decode.h>
++#include <webp/encode.h>
++
++static unsigned char *read_file(const char *path, size_t *size) {
++	FILE *f = fopen(path, "rb");
++	if (!f)
++		return NULL;
++	fseek(f, 0, SEEK_END);
++	long n = ftell(f);
++	fseek(f, 0, SEEK_SET);
++	unsigned char *data = n > 0 ? (unsigned char *)malloc(n) : NULL;
++	if (data && fread(data, 1, n, f) != (size_t)n) {
++		free(data);
++		data = NULL;
++	}
++	fclose(f);
++	*size = data ? (size_t)n : 0;
++	return data;
++}
++
++struct jerr {
++	struct jpeg_error_mgr pub;
++	jmp_buf jump;
++};
++
++static void jerr_exit(j_common_ptr cinfo) {
++	longjmp(((struct jerr *)cinfo->err)->jump, 1);
++}
++
++/* returns a malloc'd RGB buffer (3 bytes per pixel) */
++static unsigned char *decode_jpeg(const unsigned char *data, size_t size, int *w, int *h) {
++	struct jpeg_decompress_struct cinfo;
++	struct jerr err;
++	unsigned char *volatile rgb = NULL;
++	cinfo.err = jpeg_std_error(&err.pub);
++	err.pub.error_exit = jerr_exit;
++	if (setjmp(err.jump)) {
++		jpeg_destroy_decompress(&cinfo);
++		free(rgb);
++		return NULL;
++	}
++	jpeg_create_decompress(&cinfo);
++	jpeg_mem_src(&cinfo, (unsigned char *)data, size);
++	jpeg_read_header(&cinfo, TRUE);
++	cinfo.out_color_space = JCS_RGB;
++	jpeg_start_decompress(&cinfo);
++	*w = cinfo.output_width;
++	*h = cinfo.output_height;
++	rgb = (unsigned char *)malloc((size_t)*w * *h * 3);
++	if (!rgb) {
++		jpeg_destroy_decompress(&cinfo);
++		return NULL;
++	}
++	while (cinfo.output_scanline < cinfo.output_height) {
++		JSAMPROW row = rgb + (size_t)cinfo.output_scanline * *w * 3;
++		jpeg_read_scanlines(&cinfo, &row, 1);
++	}
++	jpeg_finish_decompress(&cinfo);
++	jpeg_destroy_decompress(&cinfo);
++	return rgb;
++}
++
++static unsigned char *decode_png(const unsigned char *data, size_t size, int *w, int *h) {
++	png_image image;
++	memset(&image, 0, sizeof(image));
++	image.version = PNG_IMAGE_VERSION;
++	if (!png_image_begin_read_from_memory(&image, data, size))
++		return NULL;
++	image.format = PNG_FORMAT_RGB;
++	unsigned char *rgb = (unsigned char *)malloc(PNG_IMAGE_SIZE(image));
++	if (!rgb || !png_image_finish_read(&image, NULL, rgb, 0, NULL)) {
++		png_image_free(&image);
++		free(rgb);
++		return NULL;
++	}
++	*w = image.width;
++	*h = image.height;
++	return rgb;
++}
++
++static int write_jpeg(const char *path, const unsigned char *rgb, int w, int h, int quality) {
++	FILE *f = fopen(path, "wb");
++	if (!f)
++		return 0;
++	struct jpeg_compress_struct cinfo;
++	struct jerr err;
++	cinfo.err = jpeg_std_error(&err.pub);
++	err.pub.error_exit = jerr_exit;
++	if (setjmp(err.jump)) {
++		jpeg_destroy_compress(&cinfo);
++		fclose(f);
++		return 0;
++	}
++	jpeg_create_compress(&cinfo);
++	jpeg_stdio_dest(&cinfo, f);
++	cinfo.image_width = w;
++	cinfo.image_height = h;
++	cinfo.input_components = 3;
++	cinfo.in_color_space = JCS_RGB;
++	jpeg_set_defaults(&cinfo);
++	jpeg_set_quality(&cinfo, quality, TRUE);
++	jpeg_start_compress(&cinfo, TRUE);
++	while (cinfo.next_scanline < cinfo.image_height) {
++		JSAMPROW row = (JSAMPROW)(rgb + (size_t)cinfo.next_scanline * w * 3);
++		jpeg_write_scanlines(&cinfo, &row, 1);
++	}
++	jpeg_finish_compress(&cinfo);
++	jpeg_destroy_compress(&cinfo);
++	fclose(f);
++	return 1;
++}
++
++static int write_png(const char *path, const unsigned char *rgb, int w, int h) {
++	png_image image;
++	memset(&image, 0, sizeof(image));
++	image.version = PNG_IMAGE_VERSION;
++	image.width = w;
++	image.height = h;
++	image.format = PNG_FORMAT_RGB;
++	return png_image_write_to_file(&image, path, 0, rgb, 0, NULL) != 0;
++}
++
++static int write_webp(const char *path, const unsigned char *rgb, int w, int h, int quality) {
++	uint8_t *out = NULL;
++	size_t size = WebPEncodeRGB(rgb, w, h, w * 3, (float)quality, &out);
++	if (!size)
++		return 0;
++	FILE *f = fopen(path, "wb");
++	int ok = f && fwrite(out, 1, size, f) == size;
++	if (f)
++		fclose(f);
++	WebPFree(out);
++	return ok;
++}
++
++/* to: 0 = JPEG, 1 = PNG, 2 = WebP. Returns 1 on success. */
++int otakio_convert_image(const char *src, const char *dst, int to, int quality) {
++	size_t size = 0;
++	unsigned char *data = read_file(src, &size);
++	if (!data)
++		return 0;
++	int w = 0, h = 0, from_webp = 0;
++	unsigned char *rgb = NULL;
++	if (size > 12 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4)) {
++		rgb = WebPDecodeRGB(data, size, &w, &h);
++		from_webp = 1;
++	} else if (size > 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
++		rgb = decode_png(data, size, &w, &h);
++	} else if (size > 3 && data[0] == 0xFF && data[1] == 0xD8) {
++		rgb = decode_jpeg(data, size, &w, &h);
++	}
++	free(data);
++	if (!rgb)
++		return 0;
++	if (quality <= 0 || quality > 100)
++		quality = 92;
++	int ok = to == 1 ? write_png(dst, rgb, w, h) : to == 2 ? write_webp(dst, rgb, w, h, quality) : write_jpeg(dst, rgb, w, h, quality);
++	if (from_webp)
++		WebPFree(rgb);
++	else
++		free(rgb);
++	return ok;
++}
+diff --git a/source/include/luaplayer.h b/source/include/luaplayer.h
+index 1bad889..a438976 100644
+--- a/source/include/luaplayer.h
++++ b/source/include/luaplayer.h
+@@ -65,7 +65,10 @@ void luaDatabase_init(lua_State *L);
+ void bitlib_init(lua_State *L);
+ 
+ // lua-compat
++#include <luajit.h>
++#if LUAJIT_VERSION_NUM < 20100
+ void luaL_setfuncs (lua_State *L, const luaL_Reg *l, int nup);
++#endif
+ #define lua_callk(L, na, nr, ctx, cont) ((void)(ctx), (void)(cont), lua_call(L, na, nr))
+ #define lua_rawlen(L, i) lua_objlen(L, i)
+ #define LUA_OK 0
+diff --git a/source/include/message_dialog.cpp b/source/include/message_dialog.cpp
+index ad97371..9c5cf3e 100644
+--- a/source/include/message_dialog.cpp
++++ b/source/include/message_dialog.cpp
+@@ -142,7 +142,7 @@ int sceMsgDialogInit(const SceMsgDialogParam *param) {
+ 	float len = 0.0f;
+ 	if (spc != NULL){
+ 		spc[0] = 0;
+-		sprintf(buf, str);
++		snprintf(buf, sizeof(buf), "%s", str);
+ 		spc[0] = ' ';
+ 		len = vita2d_pgf_text_width(debug_font, 1.0f, buf);
+ 	}
+@@ -152,7 +152,7 @@ int sceMsgDialogInit(const SceMsgDialogParam *param) {
+ 			str = next_newline;
+ 			next_newline = strstr(str + 1, "\n");
+ 			spc[0] = 0;
+-			sprintf(buf, str);
++			snprintf(buf, sizeof(buf), "%s", str);
+ 			spc[0] = ' ';
+ 			len = vita2d_pgf_text_width(debug_font, 1.0f, buf);
+ 			lines++;
+@@ -161,7 +161,7 @@ int sceMsgDialogInit(const SceMsgDialogParam *param) {
+ 			spc = strstr(spc + 1, " ");
+ 			if (spc != NULL){
+ 				spc[0] = 0;
+-				sprintf(buf, str);
++				snprintf(buf, sizeof(buf), "%s", str);
+ 				spc[0] = ' ';
+ 				len = vita2d_pgf_text_width(debug_font, 1.0f, buf);
+ 			}
+@@ -171,7 +171,7 @@ int sceMsgDialogInit(const SceMsgDialogParam *param) {
+ 			spc = strstr(str, " ");
+ 			if (spc != NULL){
+ 				spc[0] = 0;
+-				sprintf(buf, str);
++				snprintf(buf, sizeof(buf), "%s", str);
+ 				spc[0] = ' ';
+ 				len = vita2d_pgf_text_width(debug_font, 1.0f, buf);
+ 			}
+diff --git a/source/include/piclib.c b/source/include/piclib.c
+index a78a9a9..d3dc04d 100644
+--- a/source/include/piclib.c
++++ b/source/include/piclib.c
+@@ -832,126 +832,106 @@ GIFStatus close_vita_gif(void *fd)
+ 	return GIF_OK;
+ }
+ 
+-vita2d_texture *load_GIF_file_part(const char *filename, int x, int y, int width, int height)
++// GIF: first frame through stb_image (bounds-checked). The old decoder wrote frames without checking their offsets
++// or palette indexes and took the whole app down (data abort in "Image loader Thread") on some GIF covers.
++#define STB_IMAGE_IMPLEMENTATION
++#define STBI_ONLY_GIF
++#define STBI_NO_STDIO
++#define STBI_NO_HDR
++#define STBI_NO_LINEAR
++#define STBI_MAX_DIMENSIONS 16384
++#include "stb_image.h"
++
++static unsigned char *read_whole_file(const char *filename, int *size)
+ {
+-	if (x < 0 || y < 0 || width < 0 || height < 0)
++	SceUID fd = sceIoOpen(filename, SCE_O_RDONLY, 0777);
++	if (fd < 0) return NULL;
++	SceOff len = sceIoLseek(fd, 0, SCE_SEEK_END);
++	if (len <= 0 || len > 48 * 1024 * 1024)
+ 	{
++		sceIoClose(fd);
+ 		return NULL;
+ 	}
+-	struct GIFHandler vita_gif_handler;
+-	vita_gif_handler.chunk_size = 1 << 12;
+-	vita_gif_handler.fd_size = sizeof(SceUID);
+-	vita_gif_handler.init_f = open_vita_gif;
+-	vita_gif_handler.read_f = read_vita_gif;
+-	vita_gif_handler.term_f = close_vita_gif;
+-	struct GIFObject gif;
+-	vita2d_texture *texture = NULL;
+-	if (OpenGIF(&vita_gif_handler, &gif, filename) == GIF_OK)
++	sceIoLseek(fd, 0, SCE_SEEK_SET);
++	unsigned char *buf = (unsigned char*)malloc((size_t)len);
++	if (buf == NULL)
+ 	{
+-		if (x > gif.width || y > gif.height || x + width > gif.width || y + height > gif.height)
+-		{
+-			FreeGIF(&gif);
+-			return NULL;
+-		}
+-		GIFStatus err = GetFrameGIF(&gif);
+-		float scaleWidth = (float)width / MAX_TEXTURE_SIZE;
+-		float scaleHeight = (float)height / MAX_TEXTURE_SIZE;
+-		float scale = scaleWidth > scaleHeight ? scaleWidth : scaleHeight;
+-		int scale_int = 1;
+-		if (scale <= 1.f)
+-		{
+-			scale_int = 1;
+-		}
+-		else if (scale <= 2.f)
+-		{
+-			scale_int = 2;
+-		}
+-		else if (scale <= 4.f)
+-		{
+-			scale_int = 4;
+-		}
+-		else if (scale <= 8.f)
+-		{
+-			scale_int = 8;
+-		}
+-		else
+-		{
+-			FreeGIF(&gif);
+-			return NULL;
+-		}
+-		if (err == GIF_OK)
+-		{
+-			texture = vita2d_create_empty_texture(width / scale_int, height / scale_int);
+-			uint32_t *datap = (unsigned int *)vita2d_texture_get_datap(texture);
+-			size_t stride = vita2d_texture_get_stride(texture) >> 2;
+-			for (size_t i = 0, _i = x; i < width / scale_int; ++i, ++_i)
+-			{
+-				for (size_t j = 0, _j = y; j < height / scale_int; ++j, ++_j)
+-				{
+-					datap[j * stride + i] = gif.frame[(_j * scale_int) * gif.width + (_i * scale_int)];
+-				}
+-			}
+-		}
+-		FreeGIF(&gif);
++		sceIoClose(fd);
++		return NULL;
+ 	}
+-	return texture;
++	int got = sceIoRead(fd, buf, (SceSize)len);
++	sceIoClose(fd);
++	if (got != (int)len)
++	{
++		free(buf);
++		return NULL;
++	}
++	*size = (int)len;
++	return buf;
+ }
+ 
+-vita2d_texture *load_GIF_file_downscaled(const char *filename, int level)
++static unsigned char *decode_gif_first_frame(const char *filename, int *w, int *h)
+ {
+-	struct GIFHandler vita_gif_handler;
+-	vita_gif_handler.chunk_size = 1 << 12;
+-	vita_gif_handler.fd_size = sizeof(SceUID);
+-	vita_gif_handler.init_f = open_vita_gif;
+-	vita_gif_handler.read_f = read_vita_gif;
+-	vita_gif_handler.term_f = close_vita_gif;
+-	struct GIFObject gif;
+-	vita2d_texture *texture = NULL;
+-	if (OpenGIF(&vita_gif_handler, &gif, filename) == GIF_OK)
++	int size = 0, comp = 0;
++	unsigned char *data = read_whole_file(filename, &size);
++	if (data == NULL) return NULL;
++	unsigned char *pixels = stbi_load_from_memory(data, size, w, h, &comp, 4);
++	free(data);
++	return pixels;
++}
++
++static int gif_scale(int width, int height, int level)
++{
++	float scaleWidth = (float)width / MAX_TEXTURE_SIZE;
++	float scaleHeight = (float)height / MAX_TEXTURE_SIZE;
++	float scale = scaleWidth > scaleHeight ? scaleWidth : scaleHeight;
++	scale = scale > level ? scale : level;
++	if (scale <= 1.f) return 1;
++	if (scale <= 2.f) return 2;
++	if (scale <= 4.f) return 4;
++	if (scale <= 8.f) return 8;
++	return 0;
++}
++
++static vita2d_texture *gif_texture_from(unsigned char *px, int w, int x, int y, int cw, int ch, int scale)
++{
++	if (cw / scale <= 0 || ch / scale <= 0) return NULL;
++	vita2d_texture *t = vita2d_create_empty_texture(cw / scale, ch / scale);
++	if (t == NULL) return NULL;
++	uint32_t *dst = (uint32_t*)vita2d_texture_get_datap(t);
++	size_t stride = vita2d_texture_get_stride(t) >> 2;
++	uint32_t *src = (uint32_t*)px;
++	for (int j = 0; j < ch / scale; ++j)
++		for (int i = 0; i < cw / scale; ++i)
++			dst[j * stride + i] = src[(size_t)(y + j * scale) * w + (x + i * scale)];
++	return t;
++}
++
++vita2d_texture *load_GIF_file_part(const char *filename, int x, int y, int width, int height)
++{
++	int w = 0, h = 0;
++	unsigned char *px = decode_gif_first_frame(filename, &w, &h);
++	if (px == NULL) return NULL;
++	vita2d_texture *t = NULL;
++	if (x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= w && y + height <= h)
+ 	{
+-		GIFStatus err = GetFrameGIF(&gif);
+-		float scaleWidth = (float)gif.width / MAX_TEXTURE_SIZE;
+-		float scaleHeight = (float)gif.height / MAX_TEXTURE_SIZE;
+-		float scale = scaleWidth > scaleHeight ? scaleWidth : scaleHeight;
+-		scale = scale > level ? scale : level;
+-		int scale_int = 1;
+-		if (scale <= 1.f)
+-		{
+-			scale_int = 1;
+-		}
+-		else if (scale <= 2.f)
+-		{
+-			scale_int = 2;
+-		}
+-		else if (scale <= 4.f)
+-		{
+-			scale_int = 4;
+-		}
+-		else if (scale <= 8.f)
+-		{
+-			scale_int = 8;
+-		}
+-		else
+-		{
+-			FreeGIF(&gif);
+-			return NULL;
+-		}
+-		if (err == GIF_OK)
+-		{
+-			texture = vita2d_create_empty_texture(gif.width / scale_int, gif.height / scale_int);
+-			uint32_t *datap = (unsigned int *)vita2d_texture_get_datap(texture);
+-			size_t stride = vita2d_texture_get_stride(texture) >> 2;
+-			for (size_t i = 0; i < gif.width / scale_int; ++i)
+-			{
+-				for (size_t j = 0; j < gif.height / scale_int; ++j)
+-				{
+-					datap[j * stride + i] = gif.frame[(j * scale_int) * gif.width + (i * scale_int)];
+-				}
+-			}
+-		}
+-		FreeGIF(&gif);
++		int scale = gif_scale(width, height, 1);
++		if (scale) t = gif_texture_from(px, w, x, y, width, height, scale);
+ 	}
+-	return texture;
++	stbi_image_free(px);
++	return t;
++}
++
++vita2d_texture *load_GIF_file_downscaled(const char *filename, int level)
++{
++	int w = 0, h = 0;
++	unsigned char *px = decode_gif_first_frame(filename, &w, &h);
++	if (px == NULL) return NULL;
++	vita2d_texture *t = NULL;
++	int scale = gif_scale(w, h, level);
++	if (scale) t = gif_texture_from(px, w, 0, 0, w, h, scale);
++	stbi_image_free(px);
++	return t;
+ }
+ 
+ void get_PNG_resolution(const char *filename, int *dest_width, int *dest_height)
+@@ -1071,6 +1051,18 @@ void get_GIF_resolution(const char *filename, int *dest_width, int *dest_height)
+ 
+ void get_PIC_resolution(const char *filename, int *dest_width, int *dest_height)
+ {
++	*dest_width = -1;
++	*dest_height = -1;
++	if (is_WEBP_file(filename))
++	{
++		get_WEBP_resolution(filename, dest_width, dest_height);
++		return;
++	}
++	if (is_AVIF_file(filename))
++	{
++		get_AVIF_resolution(filename, dest_width, dest_height);
++		return;
++	}
+ 	SceUID file = sceIoOpen(filename, SCE_O_RDONLY, 0777);
+ 	uint16_t magic;
+ 	sceIoRead(file, &magic, 2);
+@@ -1088,6 +1080,10 @@ void get_PIC_resolution(const char *filename, int *dest_width, int *dest_height)
+ 
+ vita2d_texture *load_PIC_file(const char *filename, int x, int y, int width, int height)
+ {
++	if (is_WEBP_file(filename))
++		return load_WEBP_file_part(filename, x, y, width, height);
++	if (is_AVIF_file(filename))
++		return load_AVIF_file_part(filename, x, y, width, height);
+ 	SceUID file = sceIoOpen(filename, SCE_O_RDONLY, 0777);
+ 	uint16_t magic;
+ 	sceIoRead(file, &magic, 2);
+@@ -1105,6 +1101,10 @@ vita2d_texture *load_PIC_file(const char *filename, int x, int y, int width, int
+ 
+ vita2d_texture *load_PIC_file_downscaled(const char *filename, int level)
+ {
++	if (is_WEBP_file(filename))
++		return load_WEBP_file_downscaled(filename, level);
++	if (is_AVIF_file(filename))
++		return load_AVIF_file_downscaled(filename, level);
+ 	SceUID file = sceIoOpen(filename, SCE_O_RDONLY, 0777);
+ 	uint16_t magic;
+ 	sceIoRead(file, &magic, 2);
+@@ -1122,6 +1122,10 @@ vita2d_texture *load_PIC_file_downscaled(const char *filename, int level)
+ 
+ pic_format get_PIC_format(const char *filename)
+ {
++	if (is_WEBP_file(filename))
++		return PIC_FORMAT_WEBP;
++	if (is_AVIF_file(filename))
++		return PIC_FORMAT_AVIF;
+ 	SceUID file = sceIoOpen(filename, SCE_O_RDONLY, 0777);
+ 	uint16_t magic;
+ 	sceIoRead(file, &magic, 2);
+diff --git a/source/include/piclib.h b/source/include/piclib.h
+index e86e759..5cb3ed0 100644
+--- a/source/include/piclib.h
++++ b/source/include/piclib.h
+@@ -10,7 +10,9 @@ typedef enum pic_format
+ 	PIC_FORMAT_BMP = 1,
+ 	PIC_FORMAT_JPEG = 2,
+ 	PIC_FORMAT_GIF = 3,
+-	PIC_FORMAT_UNKNOWN = 4
++	PIC_FORMAT_UNKNOWN = 4,
++	PIC_FORMAT_WEBP = 5,
++	PIC_FORMAT_AVIF = 6
+ } pic_format;
+ 
+ struct gif_texture{
+@@ -25,6 +27,14 @@ vita2d_texture *load_PIC_file(const char *filename, int x, int y, int width, int
+ vita2d_texture *load_PIC_file_downscaled(const char *filename, int level);
+ void get_PIC_resolution(const char *filename, int *dest_width, int *dest_height);
+ pic_format get_PIC_format(const char *filename);
++int is_WEBP_file(const char *filename);
++void get_WEBP_resolution(const char *filename, int *dest_width, int *dest_height);
++vita2d_texture *load_WEBP_file_downscaled(const char *filename, int level);
++vita2d_texture *load_WEBP_file_part(const char *filename, int x, int y, int width, int height);
+ struct gif_texture* load_GIF_file(const char *filename);
++int is_AVIF_file(const char *filename);
++void get_AVIF_resolution(const char *filename, int *dest_width, int *dest_height);
++vita2d_texture *load_AVIF_file_downscaled(const char *filename, int level);
++vita2d_texture *load_AVIF_file_part(const char *filename, int x, int y, int width, int height);
+ 
+ #endif
+\ No newline at end of file
+diff --git a/source/include/ssl_stubs.c b/source/include/ssl_stubs.c
+new file mode 100644
+index 0000000..536aa21
+--- /dev/null
++++ b/source/include/ssl_stubs.c
+@@ -0,0 +1,4 @@
++/* The SDK's OpenSSL 1.1.1 is built without the console UI (no terminal on the Vita).
++   libcurl only asks for it to prompt for client-certificate passwords, which lpp never uses. */
++#include <openssl/ui.h>
++UI_METHOD *UI_OpenSSL(void) { return (UI_METHOD *)UI_null(); }
+diff --git a/source/include/videodec.cpp b/source/include/videodec.cpp
+index 6d2cd88..17aef5f 100644
+--- a/source/include/videodec.cpp
++++ b/source/include/videodec.cpp
+@@ -1,3 +1,4 @@
++#include <cstring>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <vitasdk.h>
+diff --git a/source/include/webp_pic.c b/source/include/webp_pic.c
+new file mode 100755
+index 0000000..17cc927
+--- /dev/null
++++ b/source/include/webp_pic.c
+@@ -0,0 +1,175 @@
++// Otakio: native WebP support for piclib (libwebp). Sites serve most covers/pages as WebP and
++// the online converters block some domains, so the console decodes them itself.
++#include <stdlib.h>
++#include <string.h>
++#include <vitasdk.h>
++#include <vita2d.h>
++#include <webp/decode.h>
++
++#define WEBP_MAX_TEXTURE_SIZE 4096
++
++int is_WEBP_file(const char *filename)
++{
++	unsigned char head[12];
++	SceUID fd = sceIoOpen(filename, SCE_O_RDONLY, 0777);
++	if (fd < 0)
++		return 0;
++	int n = sceIoRead(fd, head, 12);
++	sceIoClose(fd);
++	return n == 12 && memcmp(head, "RIFF", 4) == 0 && memcmp(head + 8, "WEBP", 4) == 0;
++}
++
++static unsigned char *read_whole(const char *filename, size_t *size)
++{
++	SceUID fd = sceIoOpen(filename, SCE_O_RDONLY, 0777);
++	if (fd < 0)
++		return NULL;
++	SceOff len = sceIoLseek(fd, 0, SCE_SEEK_END);
++	sceIoLseek(fd, 0, SCE_SEEK_SET);
++	if (len <= 0 || len > 64 * 1024 * 1024)
++	{
++		sceIoClose(fd);
++		return NULL;
++	}
++	unsigned char *buf = (unsigned char *)malloc((size_t)len);
++	if (!buf)
++	{
++		sceIoClose(fd);
++		return NULL;
++	}
++	size_t got = 0;
++	while (got < (size_t)len)
++	{
++		int r = sceIoRead(fd, buf + got, (SceSize)((size_t)len - got));
++		if (r <= 0)
++			break;
++		got += (size_t)r;
++	}
++	sceIoClose(fd);
++	if (got != (size_t)len)
++	{
++		free(buf);
++		return NULL;
++	}
++	*size = got;
++	return buf;
++}
++
++void get_WEBP_resolution(const char *filename, int *dest_width, int *dest_height)
++{
++	unsigned char head[64];
++	*dest_width = -1;
++	*dest_height = -1;
++	SceUID fd = sceIoOpen(filename, SCE_O_RDONLY, 0777);
++	if (fd < 0)
++		return;
++	int n = sceIoRead(fd, head, sizeof(head));
++	sceIoClose(fd);
++	int w, h;
++	if (n > 0 && WebPGetInfo(head, (size_t)n, &w, &h))
++	{
++		*dest_width = w;
++		*dest_height = h;
++	}
++}
++
++// Decodes the region (x, y, width, height) scaled down by `denom` straight into a new texture
++static vita2d_texture *decode_webp(const unsigned char *data, size_t size, int x, int y, int width, int height, int denom)
++{
++	WebPDecoderConfig config;
++	if (!WebPInitDecoderConfig(&config))
++		return NULL;
++	int crop = x != 0 || y != 0 || width != 0 || height != 0;
++	if (WebPGetFeatures(data, size, &config.input) != VP8_STATUS_OK)
++		return NULL;
++	int srcW = crop ? width : config.input.width;
++	int srcH = crop ? height : config.input.height;
++	int outW = srcW / denom, outH = srcH / denom;
++	if (outW < 1 || outH < 1)
++		return NULL;
++	if (crop)
++	{
++		config.options.use_cropping = 1;
++		config.options.crop_left = x;
++		config.options.crop_top = y;
++		config.options.crop_width = width;
++		config.options.crop_height = height;
++	}
++	if (denom > 1)
++	{
++		config.options.use_scaling = 1;
++		config.options.scaled_width = outW;
++		config.options.scaled_height = outH;
++	}
++	vita2d_texture *texture = vita2d_create_empty_texture_format(outW, outH, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR);
++	if (!texture)
++		return NULL;
++	config.output.colorspace = MODE_RGBA;
++	config.output.is_external_memory = 1;
++	config.output.u.RGBA.rgba = (uint8_t *)vita2d_texture_get_datap(texture);
++	config.output.u.RGBA.stride = (int)vita2d_texture_get_stride(texture);
++	config.output.u.RGBA.size = (size_t)config.output.u.RGBA.stride * outH;
++	if (WebPDecode(data, size, &config) != VP8_STATUS_OK)
++	{
++		WebPFreeDecBuffer(&config.output);
++		vita2d_free_texture(texture);
++		return NULL;
++	}
++	WebPFreeDecBuffer(&config.output);
++	return texture;
++}
++
++static int pick_denom(int width, int height, int level)
++{
++	float sw = (float)width / WEBP_MAX_TEXTURE_SIZE, sh = (float)height / WEBP_MAX_TEXTURE_SIZE;
++	float scale = sw > sh ? sw : sh;
++	if (scale < level)
++		scale = (float)level;
++	if (scale <= 1.f)
++		return 1;
++	if (scale <= 2.f)
++		return 2;
++	if (scale <= 4.f)
++		return 4;
++	if (scale <= 8.f)
++		return 8;
++	return 0;
++}
++
++vita2d_texture *load_WEBP_file_downscaled(const char *filename, int level)
++{
++	size_t size = 0;
++	unsigned char *data = read_whole(filename, &size);
++	if (!data)
++		return NULL;
++	int w, h;
++	vita2d_texture *texture = NULL;
++	if (WebPGetInfo(data, size, &w, &h))
++	{
++		int denom = pick_denom(w, h, level);
++		if (denom)
++			texture = decode_webp(data, size, 0, 0, 0, 0, denom);
++	}
++	free(data);
++	return texture;
++}
++
++vita2d_texture *load_WEBP_file_part(const char *filename, int x, int y, int width, int height)
++{
++	if (x < 0 || y < 0 || width <= 0 || height <= 0)
++		return NULL;
++	size_t size = 0;
++	unsigned char *data = read_whole(filename, &size);
++	if (!data)
++		return NULL;
++	int w, h;
++	vita2d_texture *texture = NULL;
++	if (WebPGetInfo(data, size, &w, &h) && x + width <= w && y + height <= h)
++	{
++		int denom = pick_denom(width, height, 1);
++		if (denom)
++			texture = decode_webp(data, size, x, y, width, height, denom);
++	}
++	free(data);
++	return texture;
++}
+diff --git a/source/luaGraphics.cpp b/source/luaGraphics.cpp
+index 0922eba..12ad695 100644
+--- a/source/luaGraphics.cpp
++++ b/source/luaGraphics.cpp
+@@ -66,11 +66,18 @@ struct rescaler{
+ 
+ static bool isRescaling = false;
+ static rescaler scaler;
+-static char asyncPath[512];
++static char asyncPath[1024];
+ static int asyncParams[4];
+ static int asyncDownscaleLevel;
+ static volatile uint8_t asyncMode = IMGLOAD_END;
+ 
++// Otakio: image decoding has its own async lane (Graphics.getAsyncState/getAsyncResult), apart from the System one used
++// by downloads, requests and zips, so the next page can download while the current one decodes.
++static volatile int imgAsyncResult = 1;
++static volatile uint8_t imgTaskNum = 0;
++static unsigned char* imgAsyncStr = NULL;
++static uint32_t imgAsyncSize = 0;
++
+ #ifdef PARANOID
+ static bool draw_state = false;
+ #endif
+@@ -95,9 +102,9 @@ static int imgThread(unsigned int args, void* arg)
+ 	if (asyncMode == IMGLOAD_SIMPLE || asyncMode == IMGLOAD_PART) {
+ 		if (result == NULL)
+ 		{
+-			async_task_num--;
++			imgTaskNum--;
+ 			asyncMode = IMGLOAD_END;
+-			asyncResult = 1;
++			imgAsyncResult = 1;
+ 			sceKernelExitDeleteThread(0);
+ 			return 0;
+ 		}
+@@ -107,26 +114,26 @@ static int imgThread(unsigned int args, void* arg)
+ 		char* buffer = (char*)malloc(16);
+ 		memset(buffer, 0, 16);
+ 		sprintf(buffer, "%i", ret);
+-		asyncStrRes = (unsigned char*)buffer;
+-		asyncResSize = strlen(buffer);
++		imgAsyncStr = (unsigned char*)buffer;
++		imgAsyncSize = strlen(buffer);
+ 	} else if (asyncMode == IMGLOAD_GIF) {
+ 		if (result2 == NULL)
+ 		{
+-			async_task_num--;
++			imgTaskNum--;
+ 			asyncMode = IMGLOAD_END;
+-			asyncResult = 1;
++			imgAsyncResult = 1;
+ 			sceKernelExitDeleteThread(0);
+ 			return 0;
+ 		}
+ 		char* buffer = (char*)malloc(16);
+ 		memset(buffer, 0, 16);
+ 		sprintf(buffer, "%i", result2);
+-		asyncStrRes = (unsigned char*)buffer;
+-		asyncResSize = strlen(buffer);
++		imgAsyncStr = (unsigned char*)buffer;
++		imgAsyncSize = strlen(buffer);
+ 	}
+-	async_task_num--;
++	imgTaskNum--;
+ 	asyncMode = IMGLOAD_END;
+-	asyncResult = 1;
++	imgAsyncResult = 1;
+ 	sceKernelExitDeleteThread(0);
+ 	return 0;
+ }
+@@ -352,16 +359,18 @@ static int lua_loadimgasync(lua_State *L){
+ 	#endif
+ 	char* text = (char*)(luaL_checkstring(L, 1));
+ 	asyncDownscaleLevel = argc>=2 ? luaL_checkinteger(L, 2) : 1;
+-	sprintf(asyncPath, text);
+-	async_task_num++;
++	snprintf(asyncPath, sizeof(asyncPath), "%s", text);
++	imgTaskNum++;
+ 	asyncMode = IMGLOAD_SIMPLE;
+ 	SceUID thd = sceKernelCreateThread("Image loader Thread", &imgThread, 0x10000100, 0x100000, 0, 0, NULL);
+ 	if (thd < 0)
+ 	{
+-		asyncResult = -1;
++		imgTaskNum--;
++		asyncMode = IMGLOAD_END;
++		imgAsyncResult = -1;
+ 		return 0;
+ 	}
+-	asyncResult = 0;
++	imgAsyncResult = 0;
+ 	sceKernelStartThread(thd, 0, NULL);
+ 	return 0;
+ }
+@@ -372,20 +381,22 @@ static int lua_loadimgpartasync(lua_State *L){
+ 	if (argc != 5) return luaL_error(L, "wrong number of arguments");
+ 	#endif
+ 	char* text = (char*)(luaL_checkstring(L, 1));
+-	sprintf(asyncPath, text);
++	snprintf(asyncPath, sizeof(asyncPath), "%s", text);
+ 	asyncParams[0] = luaL_checknumber(L, 2);
+ 	asyncParams[1] = luaL_checknumber(L, 3);
+ 	asyncParams[2] = luaL_checknumber(L, 4);
+ 	asyncParams[3] = luaL_checknumber(L, 5);
+-	async_task_num++;
++	imgTaskNum++;
+ 	asyncMode = IMGLOAD_PART;
+ 	SceUID thd = sceKernelCreateThread("Image loader Thread", &imgThread, 0x10000100, 0x100000, 0, 0, NULL);
+ 	if (thd < 0)
+ 	{
+-		asyncResult = -1;
++		imgTaskNum--;
++		asyncMode = IMGLOAD_END;
++		imgAsyncResult = -1;
+ 		return 0;
+ 	}
+-	asyncResult = 0;
++	imgAsyncResult = 0;
+ 	sceKernelStartThread(thd, 0, NULL);
+ 	return 0;
+ }
+@@ -805,16 +816,18 @@ static int lua_loadgifasync(lua_State *L){
+ 	#endif
+ 	char* text = (char*)(luaL_checkstring(L, 1));
+ 	asyncDownscaleLevel = 1;
+-	sprintf(asyncPath, text);
+-	async_task_num++;
++	snprintf(asyncPath, sizeof(asyncPath), "%s", text);
++	imgTaskNum++;
+ 	asyncMode = IMGLOAD_GIF;
+ 	SceUID thd = sceKernelCreateThread("Image loader Thread", &imgThread, 0x10000100, 0x100000, 0, 0, NULL);
+ 	if (thd < 0)
+ 	{
+-		asyncResult = -1;
++		imgTaskNum--;
++		asyncMode = IMGLOAD_END;
++		imgAsyncResult = -1;
+ 		return 0;
+ 	}
+-	asyncResult = 0;
++	imgAsyncResult = 0;
+ 	sceKernelStartThread(thd, 0, NULL);
+ 	return 0;
+ }
+@@ -850,7 +863,60 @@ static int lua_returngif(lua_State *L){
+ }
+ 
+ //Register our Graphics Functions
++// Graphics.filterImage(img, mode): rewrites a texture's pixels in place, right after it is decoded and before it is
++// drawn: "gray" (luma, BT.601 weights) or "invert". Returns false for a texture format it does not handle.
++static int lua_filterimg(lua_State *L){
++	lpp_texture* text = (lpp_texture*)(luaL_checkinteger(L, 1));
++	const char* mode = luaL_checkstring(L, 2);
++	if (text == NULL || text->magic != 0xABADBEEF || text->text == NULL) return luaL_error(L, "attempt to access wrong memory block type.");
++	vita2d_texture* t = text->text;
++	if (vita2d_texture_get_format(t) != SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR) {
++		lua_pushboolean(L, 0);
++		return 1;
++	}
++	bool gray = strcmp(mode, "gray") == 0;
++	bool invert = strcmp(mode, "invert") == 0;
++	if (!gray && !invert) return luaL_error(L, "unknown filter");
++	uint8_t* data = (uint8_t*)vita2d_texture_get_datap(t);
++	unsigned int w = vita2d_texture_get_width(t), h = vita2d_texture_get_height(t), stride = vita2d_texture_get_stride(t);
++	for (unsigned int y = 0; y < h; y++) {
++		uint8_t* p = data + (size_t)y * stride;
++		for (unsigned int x = 0; x < w; x++, p += 4) {
++			if (gray) {
++				uint8_t l = (uint8_t)((p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8);
++				p[0] = p[1] = p[2] = l;
++			} else {
++				p[0] = 255 - p[0];
++				p[1] = 255 - p[1];
++				p[2] = 255 - p[2];
++			}
++		}
++	}
++	lua_pushboolean(L, 1);
++	return 1;
++}
++
++// Graphics.getAsyncState(): 0 while an image is being decoded, 1 when done, -1 when it could not start
++static int lua_imgasyncstate(lua_State *L){
++	lua_pushinteger(L, imgAsyncResult);
++	return 1;
++}
++
++// Graphics.getAsyncResult(): the decoded image (as System.getAsyncResult gave it), once
++static int lua_imgasyncres(lua_State *L){
++	if (imgAsyncStr != NULL){
++		lua_pushlstring(L, (const char*)imgAsyncStr, imgAsyncSize);
++		free(imgAsyncStr);
++		imgAsyncStr = NULL;
++		return 1;
++	}
++	return 0;
++}
++
+ static const luaL_Reg Graphics_functions[] = {
++  {"getAsyncState",       lua_imgasyncstate},
++  {"getAsyncResult",      lua_imgasyncres},
++  {"filterImage",         lua_filterimg},
+   {"initBlend",           lua_init},
+   {"termBlend",           lua_term},
+   {"debugPrint",          lua_print},
+diff --git a/source/luaHtml.cpp b/source/luaHtml.cpp
+new file mode 100644
+index 0000000..7651cc7
+--- /dev/null
++++ b/source/luaHtml.cpp
+@@ -0,0 +1,467 @@
++// Otakio: HtmlNative.parse(html, NodeMeta, unescape) builds the same tree as Html.parse in the app's html.lua (tolerant
++// tokenizer, implicit closes, raw text elements), in C. The Lua parser took 100-500 ms per listing page on the Vita and
++// had to give frames back while it ran; this one builds the whole tree in a few milliseconds.
++//
++// Tree layout (exactly what html.lua builds, selectors and the Node API stay in Lua):
++//   element: setmetatable({tag = "div", attrs = {...}, children = {...}, parent = <element>}, NodeMeta)
++//   text:    {t = "raw text", parent = <element>[, raw = true for script/style]}
++#include <string.h>
++#include <string>
++#include <vector>
++#include <new>
++extern "C" {
++#include <lua.h>
++#include <lauxlib.h>
++}
++
++namespace {
++
++inline bool isSpace(unsigned char c) { return c == ' ' || (c >= 9 && c <= 13); }
++inline bool isAlpha(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
++inline bool isAlnum(unsigned char c) { return isAlpha(c) || (c >= '0' && c <= '9'); }
++inline unsigned char toLower(unsigned char c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
++
++bool inSet(const std::string &t, const char *const *set)
++{
++	for (int i = 0; set[i]; i++)
++		if (t == set[i]) return true;
++	return false;
++}
++
++const char *const VOID_TAGS[] = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
++	"source", "track", "wbr", NULL};
++const char *const RAW_TEXT[] = {"script", "style", "textarea", "title", NULL};
++const char *const CLOSES_P[] = {"address", "article", "aside", "blockquote", "div", "dl", "fieldset", "footer", "form",
++	"h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "nav", "ol", "p", "pre", "section", "table", "ul", NULL};
++const char *const LIST_STOP[] = {"ul", "ol", NULL};
++const char *const TABLE_STOP[] = {"table", NULL};
++const char *const P_STOP[] = {"div", "li", "td", "th", "body", NULL};
++
++const int I_HTML = 1, I_META = 2, I_UNESCAPE = 3, I_STACK = 4, I_CHILDREN = 5;
++// interned field names, pushed once (lua_rawset with these is much cheaper than lua_setfield)
++const int K_TAG = 6, K_ATTRS = 7, K_CHILDREN = 8, K_PARENT = 9, K_T = 10, K_RAW = 11;
++
++// t[key] = value on top of the stack (popped); `t` is an absolute index or -2 (the table just under the value)
++inline void setKey(lua_State *L, int t, int key)
++{
++	if (t < 0) t = lua_gettop(L) + t + 1;
++	lua_pushvalue(L, key);
++	lua_insert(L, -2);
++	lua_rawset(L, t);
++}
++
++struct Parser {
++	lua_State *L;
++	const char *s;
++	size_t n;
++	std::vector<std::string> tags; // tags[i] = tag of the element at depth i + 1 (depth 1 = the document)
++	std::vector<int> counts;       // children count of the element at depth i + 1
++	size_t pos = 0;                // next byte to read
++	bool started = false;
++	std::string tag;
++
++	int depth() const { return (int)tags.size(); }
++
++	// value on top of the Lua stack -> appended to the children of the element at `d` (popped)
++	void appendTo(int d)
++	{
++		lua_rawgeti(L, I_CHILDREN, d);
++		lua_pushvalue(L, -2);
++		lua_rawseti(L, -2, ++counts[d - 1]);
++		lua_pop(L, 2);
++	}
++
++	void addText(size_t from, size_t len)
++	{
++		if (len == 0) return;
++		lua_createtable(L, 0, 2);
++		lua_pushlstring(L, s + from, len);
++		setKey(L, -2, K_T);
++		lua_rawgeti(L, I_STACK, depth());
++		setKey(L, -2, K_PARENT);
++		appendTo(depth());
++	}
++
++	bool closeUntil(const std::string &tag)
++	{
++		for (int i = depth(); i >= 2; i--) {
++			if (tags[i - 1] == tag) {
++				tags.resize(i - 1);
++				counts.resize(i - 1);
++				return true;
++			}
++		}
++		return false;
++	}
++
++	bool inStack(const char *tag, const char *const *stops)
++	{
++		for (int i = depth(); i >= 2; i--) {
++			const std::string &t = tags[i - 1];
++			if (t == tag) return true;
++			if (stops && inSet(t, stops)) return false;
++		}
++		return false;
++	}
++
++	// first '>' outside quoted attribute values, from p (just after the tag name); -1: none
++	long tagEnd(size_t p)
++	{
++		while (true) {
++			size_t q = p;
++			while (q < n && s[q] != '"' && s[q] != '\'' && s[q] != '>') q++;
++			if (q >= n) return -1;
++			char c = s[q];
++			if (c == '>') return (long)q;
++			// a quote opens a value only right after "=" (spaces allowed)
++			long b = (long)q - 1;
++			while (b >= 0 && (s[b] == ' ' || s[b] == '\t' || s[b] == '\n' || s[b] == '\r')) b--;
++			if (b < 0 || s[b] != '=') {
++				p = q + 1;
++			} else {
++				const char *close = (const char *)memchr(s + q + 1, c, n - q - 1);
++				p = close ? (size_t)(close - s) + 1 : q + 1;
++			}
++		}
++	}
++
++	// attributes of s[a, b) -> new table on top of the stack
++	void parseAttributes(size_t a, size_t b)
++	{
++		lua_newtable(L);
++		int attrs = lua_gettop(L);
++		size_t p = a;
++		std::string name;
++		while (p < b) {
++			while (p < b && (isSpace(s[p]) || s[p] == '/')) p++;
++			size_t ns = p;
++			while (p < b && !isSpace(s[p]) && s[p] != '=' && s[p] != '/' && s[p] != '>' && s[p] != '"' && s[p] != '\'') p++;
++			if (p == ns) break;
++			name.assign(s + ns, p - ns);
++			for (size_t i = 0; i < name.size(); i++) name[i] = (char)toLower((unsigned char)name[i]);
++			size_t q = p;
++			while (q < b && isSpace(s[q])) q++;
++			if (q < b && s[q] == '=') {
++				q++;
++				while (q < b && isSpace(s[q])) q++;
++				p = q;
++				size_t vs, ve;
++				if (p < b && (s[p] == '"' || s[p] == '\'')) {
++					const char *close = (const char *)memchr(s + p + 1, s[p], b - p - 1);
++					size_t c = close ? (size_t)(close - s) : b;
++					vs = p + 1;
++					ve = c;
++					p = c + 1;
++				} else {
++					vs = p;
++					while (p < b && !isSpace(s[p]) && s[p] != '>') p++;
++					ve = p;
++					if (p == vs) p = p + 1; // no value: Lua moved one character on
++				}
++				lua_pushlstring(L, name.data(), name.size());
++				lua_pushvalue(L, -1);
++				lua_rawget(L, attrs);
++				bool unset = lua_isnil(L, -1);
++				lua_pop(L, 1);
++				if (unset) {
++					if (memchr(s + vs, '&', ve > vs ? ve - vs : 0)) {
++						lua_pushvalue(L, I_UNESCAPE);
++						lua_pushlstring(L, s + vs, ve > vs ? ve - vs : 0);
++						lua_call(L, 1, 1);
++					} else {
++						lua_pushlstring(L, s + vs, ve > vs ? ve - vs : 0);
++					}
++					lua_rawset(L, attrs);
++				} else {
++					lua_pop(L, 1);
++				}
++			} else {
++				lua_pushlstring(L, name.data(), name.size());
++				lua_pushvalue(L, -1);
++				lua_rawget(L, attrs);
++				bool unset = lua_isnil(L, -1);
++				lua_pop(L, 1);
++				if (unset) {
++					lua_pushliteral(L, "");
++					lua_rawset(L, attrs);
++				} else {
++					lua_pop(L, 1);
++				}
++			}
++		}
++	}
++
++	// "</tag" + spaces + ">" from p; caseless also matches "</TAG >"; returns the start, `end` = index of '>'
++	long findClose(size_t p, const std::string &tag, bool caseless, size_t *end)
++	{
++		size_t tl = tag.size();
++		for (size_t i = p; i + 2 + tl < n + 1; i++) {
++			if (s[i] != '<' || s[i + 1] != '/') continue;
++			bool same = true;
++			for (size_t k = 0; k < tl; k++) {
++				unsigned char c = (unsigned char)s[i + 2 + k];
++				if ((caseless ? toLower(c) : c) != (unsigned char)tag[k]) {
++					same = false;
++					break;
++				}
++			}
++			if (!same) continue;
++			size_t j = i + 2 + tl;
++			while (j < n && isSpace(s[j])) j++;
++			if (j < n && s[j] == '>') {
++				*end = j;
++				return (long)i;
++			}
++		}
++		return -1;
++	}
++
++	// the document: element 1 of I_STACK
++	void begin()
++	{
++		lua_createtable(L, 0, 4);
++		lua_pushliteral(L, "#document");
++		setKey(L, -2, K_TAG);
++		lua_newtable(L);
++		setKey(L, -2, K_ATTRS);
++		lua_newtable(L);
++		lua_pushvalue(L, -1);
++		lua_rawseti(L, I_CHILDREN, 1);
++		setKey(L, -2, K_CHILDREN);
++		lua_pushvalue(L, I_META);
++		lua_setmetatable(L, -2);
++		lua_rawseti(L, I_STACK, 1);
++		tags.push_back("#document");
++		counts.push_back(0);
++		pos = 0;
++	}
++
++	// reads about `budget` bytes of markup; true when the whole page is read
++	bool step(size_t budget)
++	{
++		int doc = lua_gettop(L);
++		size_t stop = pos + budget < pos ? (size_t)-1 : pos + budget;
++		while (pos < n && pos < stop) {
++			lua_checkstack(L, 16);
++			const char *ltp = (const char *)memchr(s + pos, '<', n - pos);
++			if (!ltp) {
++				addText(pos, n - pos);
++				pos = n;
++				break;
++			}
++			size_t lt = (size_t)(ltp - s);
++			if (lt > pos) addText(pos, lt - pos);
++			unsigned char c = lt + 1 < n ? (unsigned char)s[lt + 1] : 0;
++			if (c == '!') {
++				if (lt + 3 < n && memcmp(s + lt, "<!--", 4) == 0) {
++					size_t ce = (size_t)-1;
++					for (size_t i = lt + 4; i + 2 < n; i++)
++						if (s[i] == '-' && s[i + 1] == '-' && s[i + 2] == '>') {
++							ce = i;
++							break;
++						}
++					pos = ce != (size_t)-1 ? ce + 3 : n;
++				} else {
++					const char *ce = lt + 2 <= n ? (const char *)memchr(s + lt + 2, '>', n - lt - 2) : NULL;
++					pos = ce ? (size_t)(ce - s) + 1 : n;
++				}
++			} else if (c == '/') {
++				size_t p = lt + 2;
++				while (p < n && isSpace(s[p])) p++;
++				size_t ns = p;
++				while (p < n && (isAlnum(s[p]) || s[p] == ':' || s[p] == '-')) p++;
++				const char *gt = p > ns ? (const char *)memchr(s + p, '>', n - p) : NULL;
++				if (gt) {
++					tag.assign(s + ns, p - ns);
++					for (size_t i = 0; i < tag.size(); i++) tag[i] = (char)toLower((unsigned char)tag[i]);
++					closeUntil(tag);
++					pos = (size_t)(gt - s) + 1;
++				} else {
++					addText(lt, 1);
++					pos = lt + 1;
++				}
++			} else {
++				long e = -1;
++				size_t te = lt + 1;
++				if (isAlpha(c)) {
++					te = lt + 2;
++					while (te < n && (isAlnum(s[te]) || s[te] == ':' || s[te] == '-')) te++;
++					e = tagEnd(te);
++				}
++				if (e < 0) {
++					addText(lt, 1);
++					pos = lt + 1;
++				} else {
++					tag.assign(s + lt + 1, te - lt - 1);
++					for (size_t i = 0; i < tag.size(); i++) tag[i] = (char)toLower((unsigned char)tag[i]);
++					pos = (size_t)e + 1;
++					bool selfClosing = (size_t)e > te && s[e - 1] == '/';
++					// implicit closes
++					if (tag == "li" && inStack("li", LIST_STOP)) {
++						closeUntil("li");
++					} else if ((tag == "td" || tag == "th") && (inStack("td", TABLE_STOP) || inStack("th", TABLE_STOP))) {
++						if (!closeUntil("td")) closeUntil("th");
++					} else if (tag == "tr" && inStack("tr", TABLE_STOP)) {
++						closeUntil("tr");
++					} else if (tag == "option" && tags.back() == "option") {
++						closeUntil("option");
++					} else if (inSet(tag, CLOSES_P) && inStack("p", P_STOP)) {
++						closeUntil("p");
++					}
++					// the element
++					lua_createtable(L, 0, 4);
++					int el = lua_gettop(L);
++					lua_pushlstring(L, tag.data(), tag.size());
++					setKey(L, el, K_TAG);
++					parseAttributes(te, (size_t)e);
++					setKey(L, el, K_ATTRS);
++					lua_newtable(L);
++					int children = lua_gettop(L);
++					lua_pushvalue(L, children);
++					setKey(L, el, K_CHILDREN);
++					lua_rawgeti(L, I_STACK, depth());
++					setKey(L, el, K_PARENT);
++					lua_pushvalue(L, I_META);
++					lua_setmetatable(L, el);
++					lua_pushvalue(L, el);
++					appendTo(depth());
++					if (inSet(tag, RAW_TEXT) && !selfClosing) {
++						size_t ce2 = 0;
++						long cs = findClose(pos, tag, false, &ce2);
++						if (cs < 0) cs = findClose(pos, tag, true, &ce2);
++						size_t rawEnd = cs < 0 ? n : (size_t)cs;
++						if (rawEnd > pos) {
++							lua_createtable(L, 0, 3);
++							lua_pushlstring(L, s + pos, rawEnd - pos);
++							setKey(L, -2, K_T);
++							lua_pushvalue(L, el);
++							setKey(L, -2, K_PARENT);
++							if (tag == "script" || tag == "style") {
++								lua_pushboolean(L, 1);
++								setKey(L, -2, K_RAW);
++							}
++							lua_rawseti(L, children, 1);
++						}
++						pos = cs < 0 ? n : ce2 + 1;
++					} else if (!(inSet(tag, VOID_TAGS) || selfClosing)) {
++						tags.push_back(tag);
++						counts.push_back(0);
++						lua_pushvalue(L, el);
++						lua_rawseti(L, I_STACK, depth());
++						lua_pushvalue(L, children);
++						lua_rawseti(L, I_CHILDREN, depth());
++					}
++					lua_settop(L, doc);
++				}
++			}
++		}
++		lua_settop(L, doc);
++		return pos >= n;
++	}
++};
++
++const char *PARSER_META = "HtmlNativeParser";
++
++// keeps on the stack, at I_HTML..K_RAW: html, meta, unescape, element stack, children stack, field names
++void pushState(lua_State *L, int env)
++{
++	for (int i = 1; i <= 5; i++) lua_rawgeti(L, env, i);
++	lua_pushliteral(L, "tag");
++	lua_pushliteral(L, "attrs");
++	lua_pushliteral(L, "children");
++	lua_pushliteral(L, "parent");
++	lua_pushliteral(L, "t");
++	lua_pushliteral(L, "raw");
++}
++
++// HtmlNative.new(html, NodeMeta, unescape) -> parser; parser:step([bytes]) -> the document once it is all read, else nil.
++// Steps of ~32 KB let a coroutine give the frame back between them, as html.lua's parser did.
++int lua_newparser(lua_State *L)
++{
++	luaL_checktype(L, 2, LUA_TTABLE);
++	luaL_checktype(L, 3, LUA_TFUNCTION);
++	lua_settop(L, 3);
++	void *mem = lua_newuserdata(L, sizeof(Parser));
++	new (mem) Parser();
++	luaL_getmetatable(L, PARSER_META);
++	lua_setmetatable(L, 4);
++	lua_createtable(L, 5, 0);
++	if (lua_type(L, 1) == LUA_TSTRING) lua_pushvalue(L, 1); else lua_pushliteral(L, "");
++	lua_rawseti(L, 5, 1);
++	lua_pushvalue(L, 2);
++	lua_rawseti(L, 5, 2);
++	lua_pushvalue(L, 3);
++	lua_rawseti(L, 5, 3);
++	lua_newtable(L);
++	lua_rawseti(L, 5, 4);
++	lua_newtable(L);
++	lua_rawseti(L, 5, 5);
++	lua_setfenv(L, 4);
++	return 1;
++}
++
++int lua_parserstep(lua_State *L)
++{
++	Parser *p = (Parser *)luaL_checkudata(L, 1, PARSER_META);
++	lua_Integer budget = luaL_optinteger(L, 2, 0x3FFFFFFF);
++	if (budget < 1) budget = 1;
++	lua_settop(L, 1);
++	lua_getfenv(L, 1);
++	lua_checkstack(L, 32);
++	pushState(L, 2);
++	// html, meta, unescape, element stack, children stack and the names at I_HTML..K_RAW (the caller keeps the parser)
++	lua_remove(L, 1);
++	lua_remove(L, 1);
++	p->L = L;
++	p->s = lua_tolstring(L, I_HTML, &p->n);
++	if (!p->started) {
++		p->begin();
++		p->started = true;
++	}
++	if (!p->step((size_t)budget)) return 0;
++	lua_rawgeti(L, I_STACK, 1);
++	return 1;
++}
++
++int lua_parsergc(lua_State *L)
++{
++	Parser *p = (Parser *)luaL_checkudata(L, 1, PARSER_META);
++	p->~Parser();
++	return 0;
++}
++
++// HtmlNative.parse(html, NodeMeta, unescape): the whole page at once
++int lua_parsehtml(lua_State *L)
++{
++	lua_settop(L, 3);
++	lua_pushcfunction(L, lua_newparser);
++	lua_insert(L, 1);
++	lua_call(L, 3, 1);
++	lua_pushcfunction(L, lua_parserstep);
++	lua_pushvalue(L, 1);
++	lua_call(L, 1, 1);
++	return 1;
++}
++
++const luaL_Reg HtmlNative_functions[] = {
++	{"new", lua_newparser},
++	{"parse", lua_parsehtml},
++	{0, 0}
++};
++
++} // namespace
++
++void luaHtml_init(lua_State *L)
++{
++	luaL_newmetatable(L, PARSER_META);
++	lua_pushcfunction(L, lua_parsergc);
++	lua_setfield(L, -2, "__gc");
++	lua_newtable(L);
++	lua_pushcfunction(L, lua_parserstep);
++	lua_setfield(L, -2, "step");
++	lua_setfield(L, -2, "__index");
++	lua_pop(L, 1);
++	lua_newtable(L);
++	luaL_setfuncs(L, HtmlNative_functions, 0);
++	lua_setglobal(L, "HtmlNative");
++}
+diff --git a/source/luaJson.cpp b/source/luaJson.cpp
+new file mode 100644
+index 0000000..4935897
+--- /dev/null
++++ b/source/luaJson.cpp
+@@ -0,0 +1,470 @@
++// Otakio: JsonNative, the JSON decoder of the app's json.lua in C. The Lua decoder spent ~75 us per value on the Vita
++// (a 276 KB source listing: 67 steps of ~100 ms); this one builds the same tables a few dozen times faster.
++//
++// Same result as json.lua's Json.decode, value for value:
++//   objects -> tables with string keys (a key whose value is null is left out; a repeated key keeps the last value)
++//   arrays  -> tables 1..n (null elements are the `null` sentinel the caller passes, json.lua's Json.null)
++//   numbers -> the same lenient grammar (-?digits[.digits][eE][-+]digits) read like Lua's tonumber (nil if invalid)
++//   strings -> bytes as they are; escapes \" \\ \/ \b \f \n \r \t, \uXXXX with surrogate pairs (an invalid \u gives
++//              "?", an unknown escape gives the character itself)
++//   a top-level null -> nil; trailing NUL bytes are ignored; anything else after the value is an error
++// Errors read "JSON: <what> at <1-based position>", like json.lua.
++//
++// JsonNative.new(text, null) -> decoder; decoder:step([values]) -> true, value when done; false while there is more;
++// nil, error. Steps let a coroutine give the frame back between them. JsonNative.decode(text, null) does it in one go.
++//
++// The tables being built live on a Lua thread of their own (kept in the decoder's environment), so a step can stop
++// anywhere and the next one carries on with the same stack.
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <new>
++#include <vector>
++extern "C" {
++#include <lua.h>
++#include <lauxlib.h>
++}
++
++namespace {
++
++const char *DECODER_META = "Otakio.JsonDecoder";
++const int E_TEXT = 1, E_NULL = 2, E_THREAD = 3; // decoder environment slots
++
++enum Kind { ARRAY, OBJECT };
++enum State { NEED_VALUE, CONTAINER_OPEN, AFTER_VALUE, VALUE_READY, DONE, FAILED };
++
++struct Frame {
++	Kind kind;
++	int n; // array: elements so far
++};
++
++struct Decoder {
++	const char *s = nullptr;
++	size_t len = 0;
++	size_t pos = 0; // 0-based
++	State state = NEED_VALUE;
++	std::vector<Frame> frames;
++	std::vector<char> buf; // escaped strings
++	char err[96] = {0};
++	bool started = false;
++
++	void fail(lua_State *T, const char *what, size_t at)
++	{
++		snprintf(err, sizeof(err), "JSON: %s at %u", what, (unsigned)(at + 1));
++		state = FAILED;
++		lua_settop(T, 0);
++	}
++
++	void skip()
++	{
++		while (pos < len) {
++			char c = s[pos];
++			if (c == ' ' || c == '\t' || c == '\r' || c == '\n') pos++;
++			else break;
++		}
++	}
++
++	static int hex4(const char *p, size_t avail, unsigned *out)
++	{
++		if (avail < 4) return 0;
++		unsigned v = 0;
++		for (int i = 0; i < 4; i++) {
++			char c = p[i];
++			v <<= 4;
++			if (c >= '0' && c <= '9') v |= c - '0';
++			else if (c >= 'a' && c <= 'f') v |= c - 'a' + 10;
++			else if (c >= 'A' && c <= 'F') v |= c - 'A' + 10;
++			else return 0;
++		}
++		*out = v;
++		return 1;
++	}
++
++	void putUtf8(unsigned code)
++	{
++		if (code <= 0x7F) {
++			buf.push_back((char)code);
++		} else if (code <= 0x7FF) {
++			buf.push_back((char)(0xC0 | (code >> 6)));
++			buf.push_back((char)(0x80 | (code & 0x3F)));
++		} else if (code <= 0xFFFF) {
++			buf.push_back((char)(0xE0 | (code >> 12)));
++			buf.push_back((char)(0x80 | ((code >> 6) & 0x3F)));
++			buf.push_back((char)(0x80 | (code & 0x3F)));
++		} else {
++			buf.push_back((char)(0xF0 | (code >> 18)));
++			buf.push_back((char)(0x80 | ((code >> 12) & 0x3F)));
++			buf.push_back((char)(0x80 | ((code >> 6) & 0x3F)));
++			buf.push_back((char)(0x80 | (code & 0x3F)));
++		}
++	}
++
++	// s[pos] is the opening quote; pushes the string on T
++	bool parseString(lua_State *T)
++	{
++		pos++;
++		size_t start = pos;
++		bool escaped = false;
++		while (true) {
++			size_t q = pos;
++			while (q < len && s[q] != '"' && s[q] != '\\') q++;
++			if (q >= len) {
++				fail(T, "unterminated string", pos);
++				return false;
++			}
++			if (s[q] == '"') {
++				if (!escaped) {
++					lua_pushlstring(T, s + start, q - start);
++				} else {
++					buf.insert(buf.end(), s + start, s + q);
++					lua_pushlstring(T, buf.data(), buf.size());
++				}
++				pos = q + 1;
++				return true;
++			}
++			if (!escaped) {
++				escaped = true;
++				buf.clear();
++			}
++			buf.insert(buf.end(), s + start, s + q);
++			// json.lua reads the byte after the backslash even past the end (then the string is unterminated)
++			unsigned char c = q + 1 < len ? (unsigned char)s[q + 1] : 0;
++			if (c == 'u') {
++				unsigned code;
++				if (!hex4(s + q + 2, q + 2 <= len ? len - (q + 2) : 0, &code)) code = 63;
++				size_t next = q + 6;
++				if (code >= 0xD800 && code <= 0xDBFF && q + 7 < len && s[q + 6] == '\\' && s[q + 7] == 'u') {
++					unsigned low;
++					if (hex4(s + q + 8, q + 8 <= len ? len - (q + 8) : 0, &low) && low >= 0xDC00 && low <= 0xDFFF) {
++						code = 0x10000 + (code - 0xD800) * 0x400 + (low - 0xDC00);
++						next = q + 12;
++					}
++				}
++				putUtf8(code);
++				pos = next;
++			} else {
++				char out;
++				switch (c) {
++				case '"': out = '"'; break;
++				case '\\': out = '\\'; break;
++				case '/': out = '/'; break;
++				case 'b': out = '\b'; break;
++				case 'f': out = '\f'; break;
++				case 'n': out = '\n'; break;
++				case 'r': out = '\r'; break;
++				case 't': out = '\t'; break;
++				case 0: out = '?'; break; // backslash at the very end
++				default: out = (char)c; break;
++				}
++				buf.push_back(out);
++				pos = q + 2;
++			}
++			start = pos;
++			if (pos > len) {
++				fail(T, "unterminated string", pos);
++				return false;
++			}
++		}
++	}
++
++	// json.lua: find(str, "^-?%d+%.?%d*[eE]?[-+]?%d*") then tonumber (nil when the match isn't a number)
++	bool parseNumber(lua_State *T)
++	{
++		size_t p = pos;
++		if (p < len && s[p] == '-') p++;
++		size_t d = p;
++		while (p < len && s[p] >= '0' && s[p] <= '9') p++;
++		if (p == d) {
++			fail(T, "bad number", pos);
++			return false;
++		}
++		if (p < len && s[p] == '.') p++;
++		while (p < len && s[p] >= '0' && s[p] <= '9') p++;
++		if (p < len && (s[p] == 'e' || s[p] == 'E')) p++;
++		if (p < len && (s[p] == '-' || s[p] == '+')) p++;
++		while (p < len && s[p] >= '0' && s[p] <= '9') p++;
++		char tmp[64];
++		size_t n = p - pos;
++		bool pushed = false;
++		if (n < sizeof(tmp)) {
++			memcpy(tmp, s + pos, n);
++			tmp[n] = 0;
++			char *end;
++			double v = strtod(tmp, &end);
++			if (end == tmp + n) {
++				lua_pushnumber(T, v);
++				pushed = true;
++			}
++		} else {
++			// very long digit runs: go through Lua's own conversion
++			lua_pushlstring(T, s + pos, n);
++			if (lua_isnumber(T, -1)) {
++				double v = lua_tonumber(T, -1);
++				lua_pop(T, 1);
++				lua_pushnumber(T, v);
++				pushed = true;
++			} else {
++				lua_pop(T, 1);
++			}
++		}
++		if (!pushed) lua_pushnil(T);
++		pos = p;
++		return true;
++	}
++
++	bool literal(const char *word, size_t n)
++	{
++		return pos + n <= len && memcmp(s + pos, word, n) == 0;
++	}
++
++	// One value (or the opening of a container) at pos
++	bool parseValue(lua_State *T, int nullIdx)
++	{
++		skip();
++		if (pos >= len) {
++			fail(T, "unexpected end", pos);
++			return false;
++		}
++		char c = s[pos];
++		if (c == '{' || c == '[') {
++			pos++;
++			lua_newtable(T);
++			frames.push_back(Frame{c == '{' ? OBJECT : ARRAY, 0});
++			state = CONTAINER_OPEN;
++			return true;
++		}
++		if (c == '"') {
++			if (!parseString(T)) return false;
++		} else if (c == 't' && literal("true", 4)) {
++			pos += 4;
++			lua_pushboolean(T, 1);
++		} else if (c == 'f' && literal("false", 5)) {
++			pos += 5;
++			lua_pushboolean(T, 0);
++		} else if (c == 'n' && literal("null", 4)) {
++			pos += 4;
++			lua_pushvalue(T, nullIdx);
++		} else if (!parseNumber(T)) {
++			return false;
++		}
++		state = VALUE_READY;
++		return true;
++	}
++
++	// the key of the next member: s[pos] must be a quote
++	bool parseKey(lua_State *T)
++	{
++		skip();
++		if (pos >= len || s[pos] != '"') {
++			fail(T, "expected key", pos);
++			return false;
++		}
++		if (!parseString(T)) return false;
++		skip();
++		if (pos >= len || s[pos] != ':') {
++			fail(T, "expected :", pos);
++			return false;
++		}
++		pos++;
++		state = NEED_VALUE;
++		return true;
++	}
++
++	// T stack: [null sentinel] [container]... with, for an object being filled, its pending key on top of it
++	bool step(lua_State *T, long budget)
++	{
++		const int nullIdx = 1;
++		while (budget > 0) {
++			lua_checkstack(T, 8);
++			switch (state) {
++			case NEED_VALUE:
++				if (!parseValue(T, nullIdx)) return false;
++				budget--;
++				break;
++			case CONTAINER_OPEN: {
++				Frame &f = frames.back();
++				skip();
++				char close = f.kind == OBJECT ? '}' : ']';
++				if (pos < len && s[pos] == close) {
++					pos++;
++					frames.pop_back();
++					state = VALUE_READY;
++				} else if (f.kind == OBJECT) {
++					if (!parseKey(T)) return false;
++				} else {
++					state = NEED_VALUE;
++				}
++				break;
++			}
++			case VALUE_READY: {
++				if (frames.empty()) {
++					skip();
++					if (pos < len) {
++						fail(T, "unexpected trailing data", pos);
++						return false;
++					}
++					state = DONE;
++					return true;
++				}
++				Frame &f = frames.back();
++				if (f.kind == ARRAY) {
++					f.n++;
++					lua_rawseti(T, -2, f.n);
++				} else if (lua_rawequal(T, -1, nullIdx)) {
++					lua_pop(T, 2); // a null member is left out, like json.lua
++				} else {
++					lua_rawset(T, -3);
++				}
++				state = AFTER_VALUE;
++				break;
++			}
++			case AFTER_VALUE: {
++				Frame &f = frames.back();
++				skip();
++				char c = pos < len ? s[pos] : 0;
++				if (f.kind == ARRAY) {
++					if (c == ']') {
++						pos++;
++						frames.pop_back();
++						state = VALUE_READY;
++					} else if (c == ',') {
++						pos++;
++						state = NEED_VALUE;
++					} else {
++						fail(T, "expected , or ]", pos);
++						return false;
++					}
++				} else {
++					if (c == '}') {
++						pos++;
++						frames.pop_back();
++						state = VALUE_READY;
++					} else if (c == ',') {
++						pos++;
++						if (!parseKey(T)) return false;
++					} else {
++						fail(T, "expected , or }", pos);
++						return false;
++					}
++				}
++				break;
++			}
++			case DONE:
++			case FAILED:
++				return true;
++			}
++		}
++		return true;
++	}
++};
++
++// JsonNative.new(text, null) -> decoder
++int lua_newdecoder(lua_State *L)
++{
++	size_t n = 0;
++	luaL_checklstring(L, 1, &n);
++	lua_settop(L, 2);
++	void *mem = lua_newuserdata(L, sizeof(Decoder));
++	new (mem) Decoder();
++	luaL_getmetatable(L, DECODER_META);
++	lua_setmetatable(L, 3);
++	lua_createtable(L, 3, 0);
++	lua_pushvalue(L, 1);
++	lua_rawseti(L, 4, E_TEXT);
++	lua_pushvalue(L, 2);
++	lua_rawseti(L, 4, E_NULL);
++	lua_State *T = lua_newthread(L);
++	lua_rawseti(L, 4, E_THREAD);
++	lua_pushvalue(L, 2);
++	lua_xmove(L, T, 1); // T[1]: the null sentinel
++	lua_setfenv(L, 3);
++	return 1;
++}
++
++// decoder:step([values]) -> true, value | false | nil, error
++int lua_decoderstep(lua_State *L)
++{
++	Decoder *d = (Decoder *)luaL_checkudata(L, 1, DECODER_META);
++	long budget = (long)luaL_optinteger(L, 2, 0x3FFFFFFF);
++	if (budget < 1) budget = 1;
++	if (d->state == FAILED) {
++		lua_pushnil(L);
++		lua_pushstring(L, d->err);
++		return 2;
++	}
++	lua_getfenv(L, 1);
++	lua_rawgeti(L, -1, E_TEXT);
++	d->s = lua_tolstring(L, -1, &d->len);
++	lua_pop(L, 1);
++	lua_rawgeti(L, -1, E_THREAD);
++	lua_State *T = lua_tothread(L, -1);
++	lua_pop(L, 2);
++	if (!d->started) {
++		d->started = true;
++		while (d->len > 0 && d->s[d->len - 1] == 0) d->len--; // a C terminator left at the end of a response
++	}
++	if (d->state != DONE) d->step(T, budget);
++	if (d->state == FAILED) {
++		lua_pushnil(L);
++		lua_pushstring(L, d->err);
++		return 2;
++	}
++	if (d->state != DONE) {
++		lua_pushboolean(L, 0);
++		return 1;
++	}
++	lua_pushboolean(L, 1);
++	// the value is on top of T; a top-level null is nil
++	if (lua_gettop(T) >= 2 && !lua_rawequal(T, -1, 1)) {
++		lua_pushvalue(T, -1);
++		lua_xmove(T, L, 1);
++	} else {
++		lua_pushnil(L);
++	}
++	return 2;
++}
++
++int lua_decodergc(lua_State *L)
++{
++	Decoder *d = (Decoder *)luaL_checkudata(L, 1, DECODER_META);
++	d->~Decoder();
++	return 0;
++}
++
++// JsonNative.decode(text, null) -> value | nil, error
++int lua_decodejson(lua_State *L)
++{
++	lua_settop(L, 2);
++	lua_pushcfunction(L, lua_newdecoder);
++	lua_pushvalue(L, 1);
++	lua_pushvalue(L, 2);
++	lua_call(L, 2, 1);
++	lua_pushcfunction(L, lua_decoderstep);
++	lua_pushvalue(L, 3);
++	lua_call(L, 1, 2);
++	if (lua_isnil(L, -2)) return 2; // nil, error
++	return 1;
++}
++
++const luaL_Reg JsonNative_functions[] = {
++	{"new", lua_newdecoder},
++	{"decode", lua_decodejson},
++	{0, 0}
++};
++
++} // namespace
++
++void luaJson_init(lua_State *L)
++{
++	luaL_newmetatable(L, DECODER_META);
++	lua_pushcfunction(L, lua_decodergc);
++	lua_setfield(L, -2, "__gc");
++	lua_newtable(L);
++	lua_pushcfunction(L, lua_decoderstep);
++	lua_setfield(L, -2, "step");
++	lua_setfield(L, -2, "__index");
++	lua_pop(L, 1);
++	lua_newtable(L);
++	luaL_register(L, NULL, JsonNative_functions);
++	lua_setglobal(L, "JsonNative");
++}
+diff --git a/source/luaNetwork.cpp b/source/luaNetwork.cpp
+index 0d3f230..aa58e86 100644
+--- a/source/luaNetwork.cpp
++++ b/source/luaNetwork.cpp
+@@ -103,173 +103,355 @@ static struct hostent *gethostbyname(const char *name)
+ 	return &ent;
+ }
+ 
+-static size_t write_cb(void *ptr, size_t size, size_t nmemb, void *stream)
++// ---------------------------------------------------------------------------------------------------------------------
++// Otakio request core
++// Every request (sync or async, string or file) goes through one setup: arguments are copied as plain strings (never
++// used as printf formats), the transfer is compressed (gzip/deflate), DNS answers, TLS sessions, open connections and
++// cookies are shared between requests, and the outcome (HTTP status, final URL, content type, curl error) is kept for
++// Network.getLastResponse().
++// ---------------------------------------------------------------------------------------------------------------------
++
++#define NET_BUFFER_SIZE (64 * 1024)
++#define OTAKIO_ENGINE_VERSION 2
++
++static CURLSH *curl_share = NULL;
++static CURL *sync_handle = NULL;
++static SceUID share_locks[CURL_LOCK_DATA_LAST];
++
++static void share_lock(CURL *handle, curl_lock_data data, curl_lock_access access, void *userptr)
+ {
+-	SceUID *fd = (SceUID*)stream;
+-	downloaded_bytes += size * nmemb;
+-	return sceIoWrite(*fd , ptr , size * nmemb);
++	if (data >= 0 && data < CURL_LOCK_DATA_LAST && share_locks[data] > 0)
++		sceKernelLockMutex(share_locks[data], 1, NULL);
+ }
+ 
+-static size_t write_str(void *ptr, size_t size, size_t nmemb, NetString *str)
++static void share_unlock(CURL *handle, curl_lock_data data, void *userptr)
+ {
+-	size_t dadd = size * nmemb;
+-	downloaded_bytes += dadd;
+-	str->concat(ptr, dadd);
+-    return dadd;
++	if (data >= 0 && data < CURL_LOCK_DATA_LAST && share_locks[data] > 0)
++		sceKernelUnlockMutex(share_locks[data], 1);
+ }
+ 
+-#define FILE_DOWNLOAD   0
+-#define STRING_DOWNLOAD 1
+-#define DOWNLOAD_END    2
+-static volatile uint8_t asyncMode = DOWNLOAD_END;
+-static char asyncUrl[512];
+-static char asyncDest[256];
+-static char asyncUseragent[256];
+-static char asyncPostdata[2048];
+-static char content_length[32];
+-static char asyncCookie[512];
+-static char asyncHeader1[512];
+-static char asyncHeader2[512];
+-static char asyncHeader3[512];
+-static char asyncHeader4[512];
+-static char asyncProxy[128];
+-static char asyncProxyAuth[128];
+-static uint8_t asyncMethod;
+-static uint8_t asyncContentType;
+-static int asyncPostsize;
+-static long asyncConTime = 10L;
+-static const uint8_t JSON = 0;
+-static const uint8_t XWWW = 1;
+-static bool stopAsyncDownload = false;
++static void share_init()
++{
++	if (curl_share != NULL) return;
++	for (int i = 0; i < CURL_LOCK_DATA_LAST; i++)
++		share_locks[i] = sceKernelCreateMutex("curl share", 0, 0, NULL);
++	curl_share = curl_share_init();
++	curl_share_setopt(curl_share, CURLSHOPT_LOCKFUNC, share_lock);
++	curl_share_setopt(curl_share, CURLSHOPT_UNLOCKFUNC, share_unlock);
++	curl_share_setopt(curl_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
++	curl_share_setopt(curl_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
++	curl_share_setopt(curl_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);
++	curl_share_setopt(curl_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_COOKIE);
++}
+ 
++static void share_term()
++{
++	if (curl_share == NULL) return;
++	curl_share_cleanup(curl_share);
++	curl_share = NULL;
++	for (int i = 0; i < CURL_LOCK_DATA_LAST; i++)
++	{
++		if (share_locks[i] > 0) sceKernelDeleteMutex(share_locks[i]);
++		share_locks[i] = 0;
++	}
++}
+ 
+-static size_t header_cb(char *buffer, size_t size, size_t nitems, void *userdata)
++typedef struct
+ {
+-	if (total_bytes == 0xFFFFFFFF) {
+-		char *ptr = strcasestr(buffer, "Content-Length");
+-		if (ptr != NULL) { 
+-			sscanf(ptr, "Content-Length: %llu", &total_bytes);
+-		}
++	char *url;
++	char *dest;
++	char *useragent;
++	char *postdata;
++	size_t postsize;
++	char *cookie;
++	char *headers[4];
++	char *proxy;
++	char *proxyAuth;
++	int method;
++	int contentType;
++	long lowSpeedTime;
++} NetRequest;
++
++typedef struct
++{
++	long status;
++	int code;
++	char url[1024];
++	char contentType[128];
++	char error[CURL_ERROR_SIZE];
++	double seconds;
++	curl_off_t bytes;
++	bool decoded; // the body came compressed and was inflated
++} NetResponse;
++
++static NetResponse lastAsync;
++static NetResponse lastSync;
++
++static const char *DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
++
++static char *dupStr(const char *s)
++{
++	return strdup(s != NULL ? s : "");
++}
++
++// The app doubles every '%' of a link: the old engine copied links with sprintf(dst, link), which turned "%%" back
++// into "%". Kept so links built for either engine work.
++static char *dupUrl(const char *s)
++{
++	if (s == NULL) return strdup("");
++	size_t n = strlen(s);
++	char *out = (char*)malloc(n + 1);
++	size_t j = 0;
++	for (size_t i = 0; i < n; i++)
++	{
++		out[j++] = s[i];
++		if (s[i] == '%' && s[i + 1] == '%') i++;
+ 	}
+-	return nitems * size;
++	out[j] = 0;
++	return out;
+ }
+ 
+-int progress_callback(void *clientp,   double dltotal,   double dlnow,   double ultotal,   double ulnow)
++static void freeRequest(NetRequest *r)
+ {
+-	return stopAsyncDownload ? CURLE_ABORTED_BY_CALLBACK : CURLE_OK;
++	free(r->url);
++	free(r->dest);
++	free(r->useragent);
++	free(r->postdata);
++	free(r->cookie);
++	for (int i = 0; i < 4; i++) free(r->headers[i]);
++	free(r->proxy);
++	free(r->proxyAuth);
++	memset(r, 0, sizeof(NetRequest));
+ }
+ 
+-static int downloadThread(unsigned int args, void* arg)
++// Lua arguments: url, [dest,] useragent, method, postdata, contentType, cookie, header1..4, proxy, proxyAuth
++static void readRequest(lua_State *L, NetRequest *r, bool withDest, int argc)
+ {
+-	int file = 0;
+-	curl_easy_reset(curl_handle);
+-	curl_easy_setopt(curl_handle, CURLOPT_URL, asyncUrl);
+-	curl_easy_setopt(curl_handle, CURLOPT_COOKIE, asyncCookie);
+-	if (strlen(asyncProxy) > 2)
+-		curl_easy_setopt(curl_handle, CURLOPT_PROXY, asyncProxy);
+-	if (strlen(asyncProxyAuth) > 2)
+-		curl_easy_setopt(curl_handle, CURLOPT_PROXYUSERPWD, asyncProxyAuth);
+-	switch (asyncMethod)
++	int i = 1;
++	memset(r, 0, sizeof(NetRequest));
++	r->url = dupUrl(luaL_checkstring(L, i++));
++	if (withDest) r->dest = dupStr(luaL_checkstring(L, i++));
++	r->useragent = dupStr(argc >= i ? luaL_checkstring(L, i) : DEFAULT_UA); i++;
++	r->method = argc >= i ? luaL_checkinteger(L, i) : SCE_HTTP_METHOD_GET; i++;
++	if (argc >= i)
++	{
++		size_t len = 0;
++		const char *data = luaL_checklstring(L, i, &len);
++		r->postdata = (char*)malloc(len + 1);
++		memcpy(r->postdata, data, len);
++		r->postdata[len] = 0;
++		r->postsize = len;
++	}
++	i++;
++	r->contentType = argc >= i ? luaL_checkinteger(L, i) : 1; i++;
++	r->cookie = dupStr(argc >= i ? luaL_checkstring(L, i) : ""); i++;
++	for (int h = 0; h < 4; h++, i++) r->headers[h] = dupStr(argc >= i ? luaL_checkstring(L, i) : "");
++	r->proxy = dupStr(argc >= i ? luaL_checkstring(L, i) : ""); i++;
++	r->proxyAuth = dupStr(argc >= i ? luaL_checkstring(L, i) : "");
++	r->lowSpeedTime = 10L;
++}
++
++static volatile bool stopAsyncDownload = false;
++static volatile bool asyncProgress = false;
++
++static int xferinfo_cb(void *clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow)
++{
++	if (clientp != NULL)
++	{
++		// bytes on the wire (compressed when the body is): the same unit as Content-Length
++		downloaded_bytes = dlnow;
++		if (dltotal > 0) total_bytes = dltotal;
++		return stopAsyncDownload ? 1 : 0;
++	}
++	return 0;
++}
++
++static size_t write_file(void *ptr, size_t size, size_t nmemb, void *stream)
++{
++	SceUID *fd = (SceUID*)stream;
++	int written = sceIoWrite(*fd, ptr, size * nmemb);
++	return written < 0 ? 0 : (size_t)written;
++}
++
++typedef struct
++{
++	unsigned char *ptr;
++	size_t length;
++	size_t capacity;
++} NetBuffer;
++
++static size_t write_buffer(void *ptr, size_t size, size_t nmemb, void *stream)
++{
++	NetBuffer *b = (NetBuffer*)stream;
++	size_t add = size * nmemb;
++	if (b->length + add + 1 > b->capacity)
++	{
++		size_t cap = b->capacity ? b->capacity : 16384;
++		while (cap < b->length + add + 1) cap *= 2;
++		unsigned char *grown = (unsigned char*)realloc(b->ptr, cap);
++		if (grown == NULL) return 0;
++		b->ptr = grown;
++		b->capacity = cap;
++	}
++	memcpy(b->ptr + b->length, ptr, add);
++	b->length += add;
++	b->ptr[b->length] = 0;
++	return add;
++}
++
++static struct curl_slist *setupRequest(CURL *h, NetRequest *r, bool compressed, bool progress, char *errbuf)
++{
++	curl_easy_reset(h);
++	curl_easy_setopt(h, CURLOPT_SHARE, curl_share);
++	curl_easy_setopt(h, CURLOPT_URL, r->url);
++	curl_easy_setopt(h, CURLOPT_USERAGENT, r->useragent);
++	// the cookie engine: cookies a site sets are sent back to it (also across redirects), like a browser session
++	curl_easy_setopt(h, CURLOPT_COOKIEFILE, "");
++	if (r->cookie[0]) curl_easy_setopt(h, CURLOPT_COOKIE, r->cookie);
++	if (strlen(r->proxy) > 2) curl_easy_setopt(h, CURLOPT_PROXY, r->proxy);
++	if (strlen(r->proxyAuth) > 2) curl_easy_setopt(h, CURLOPT_PROXYUSERPWD, r->proxyAuth);
++	switch (r->method)
+ 	{
+-	case SCE_HTTP_METHOD_GET:
+-		curl_easy_setopt(curl_handle, CURLOPT_HTTPGET, 1L);
+-		break;
+ 	case SCE_HTTP_METHOD_POST:
+-		curl_easy_setopt(curl_handle, CURLOPT_POST, 1L);
+-		if (asyncPostdata != NULL){
+-			curl_easy_setopt(curl_handle, CURLOPT_POSTFIELDS, asyncPostdata);
+-			curl_easy_setopt(curl_handle, CURLOPT_POSTFIELDSIZE, asyncPostsize * 1L);
+-		}
++		curl_easy_setopt(h, CURLOPT_POST, 1L);
++		curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE, (long)r->postsize);
++		curl_easy_setopt(h, CURLOPT_POSTFIELDS, r->postdata ? r->postdata : "");
+ 		break;
+ 	case SCE_HTTP_METHOD_HEAD:
+-		curl_easy_setopt(curl_handle, CURLOPT_NOBODY, 1L);
++		curl_easy_setopt(h, CURLOPT_NOBODY, 1L);
+ 		break;
+ 	default:
++		curl_easy_setopt(h, CURLOPT_HTTPGET, 1L);
+ 		break;
+ 	}
+-	curl_easy_setopt(curl_handle, CURLOPT_USERAGENT, asyncUseragent);
+-	curl_easy_setopt(curl_handle, CURLOPT_SSL_VERIFYHOST, 0L);
+-	curl_easy_setopt(curl_handle, CURLOPT_SSL_VERIFYPEER, 0L);
+-	curl_easy_setopt(curl_handle, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+-	curl_easy_setopt(curl_handle, CURLOPT_CONNECTTIMEOUT, 10L);
+-	curl_easy_setopt(curl_handle, CURLOPT_FOLLOWLOCATION, 1L);
+-	curl_easy_setopt(curl_handle, CURLOPT_HEADERFUNCTION, header_cb);
+-	curl_easy_setopt(curl_handle, CURLOPT_LOW_SPEED_TIME, asyncConTime);
+-	curl_easy_setopt(curl_handle, CURLOPT_LOW_SPEED_LIMIT, 1L);
+-	curl_easy_setopt(curl_handle, CURLOPT_NOPROGRESS, 0L);
+-	curl_easy_setopt(curl_handle, CURLOPT_PROGRESSFUNCTION, progress_callback);
+-
+-	NetString *buffer;
+-	switch (asyncMode)
++	curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 0L);
++	curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 0L);
++	curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_0);
++	curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 10L);
++	curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
++	curl_easy_setopt(h, CURLOPT_MAXREDIRS, 10L);
++	curl_easy_setopt(h, CURLOPT_LOW_SPEED_TIME, r->lowSpeedTime);
++	curl_easy_setopt(h, CURLOPT_LOW_SPEED_LIMIT, 1L);
++	if (compressed) curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
++	curl_easy_setopt(h, CURLOPT_BUFFERSIZE, (long)NET_BUFFER_SIZE);
++	curl_easy_setopt(h, CURLOPT_TCP_KEEPALIVE, 1L);
++	curl_easy_setopt(h, CURLOPT_TCP_KEEPIDLE, 30L);
++	curl_easy_setopt(h, CURLOPT_TCP_KEEPINTVL, 15L);
++	curl_easy_setopt(h, CURLOPT_DNS_CACHE_TIMEOUT, 600L);
++	errbuf[0] = 0;
++	curl_easy_setopt(h, CURLOPT_ERRORBUFFER, errbuf);
++	curl_easy_setopt(h, CURLOPT_NOPROGRESS, progress ? 0L : 1L);
++	if (progress)
+ 	{
+-		case FILE_DOWNLOAD:
+-			file = sceIoOpen(asyncDest, SCE_O_WRONLY | SCE_O_CREAT, 0777);
+-			if (!file)
+-			{
+-				asyncMode = DOWNLOAD_END;
+-				async_task_num--;
+-				asyncResult = 1;
+-				sceKernelExitDeleteThread(0);
+-				return 0;
+-			}
+-			curl_easy_setopt(curl_handle, CURLOPT_WRITEFUNCTION, write_cb);
+-			curl_easy_setopt(curl_handle, CURLOPT_WRITEDATA, &file);
+-			break;
+-		case STRING_DOWNLOAD:
+-			buffer = new NetString();
+-			curl_easy_setopt(curl_handle, CURLOPT_WRITEFUNCTION, write_str);
+-			curl_easy_setopt(curl_handle, CURLOPT_WRITEDATA, buffer);
+-			break;
++		curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, xferinfo_cb);
++		curl_easy_setopt(h, CURLOPT_XFERINFODATA, (void*)1);
+ 	}
+-	struct curl_slist *headerchunk = NULL;
+-	headerchunk = curl_slist_append(headerchunk, "Accept: */*");
+-	switch (asyncContentType)
+-	{	
+-	case JSON:
+-		headerchunk = curl_slist_append(headerchunk, "Content-Type: application/json");
+-		break;
+-	case XWWW:
+-		headerchunk = curl_slist_append(headerchunk, "Content-Type: application/x-www-form-urlencoded");
+-		break;
+-	}
+-	headerchunk = curl_slist_append(headerchunk, "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.36");
+-	sprintf(content_length, "Content-Length: %i", asyncMethod == SCE_HTTP_METHOD_POST && asyncPostdata != NULL ? asyncPostsize : 0);
+-	headerchunk = curl_slist_append(headerchunk, content_length);
+-	headerchunk = curl_slist_append(headerchunk, asyncHeader1);
+-	headerchunk = curl_slist_append(headerchunk, asyncHeader2);
+-	headerchunk = curl_slist_append(headerchunk, asyncHeader3);
+-	headerchunk = curl_slist_append(headerchunk, asyncHeader4);
+-	curl_easy_setopt(curl_handle, CURLOPT_HTTPHEADER, headerchunk);
+-	int res = curl_easy_perform(curl_handle);
+-	curl_slist_free_all(headerchunk);
+-	if (file > 0)
++	struct curl_slist *headers = NULL;
++	headers = curl_slist_append(headers, "Accept: */*");
++	if (r->method == SCE_HTTP_METHOD_POST)
++		headers = curl_slist_append(headers, r->contentType == 0 ? "Content-Type: application/json" : "Content-Type: application/x-www-form-urlencoded");
++	for (int i = 0; i < 4; i++)
++		if (r->headers[i] && r->headers[i][0]) headers = curl_slist_append(headers, r->headers[i]);
++	curl_easy_setopt(h, CURLOPT_HTTPHEADER, headers);
++	return headers;
++}
++
++static void keepResponse(CURL *h, int res, const char *errbuf, NetResponse *out, bool decoded)
++{
++	memset(out, 0, sizeof(NetResponse));
++	out->code = res;
++	curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &out->status);
++	char *s = NULL;
++	if (curl_easy_getinfo(h, CURLINFO_EFFECTIVE_URL, &s) == CURLE_OK && s) strncpy(out->url, s, sizeof(out->url) - 1);
++	s = NULL;
++	if (curl_easy_getinfo(h, CURLINFO_CONTENT_TYPE, &s) == CURLE_OK && s) strncpy(out->contentType, s, sizeof(out->contentType) - 1);
++	curl_easy_getinfo(h, CURLINFO_TOTAL_TIME, &out->seconds);
++	curl_easy_getinfo(h, CURLINFO_SIZE_DOWNLOAD_T, &out->bytes);
++	if (res != CURLE_OK)
++		strncpy(out->error, errbuf[0] ? errbuf : curl_easy_strerror((CURLcode)res), sizeof(out->error) - 1);
++	out->decoded = decoded;
++}
++
++// Runs a request into a file (dest) or a buffer. A body the server compressed wrongly is asked again uncompressed.
++static int performRequest(CURL *h, NetRequest *r, NetBuffer *buffer, bool progress, NetResponse *out)
++{
++	static char errbuf_async[CURL_ERROR_SIZE];
++	static char errbuf_sync[CURL_ERROR_SIZE];
++	char *errbuf = progress ? errbuf_async : errbuf_sync;
++	int res = CURLE_OK;
++	for (int attempt = 0; attempt < 2; attempt++)
+ 	{
+-		sceIoClose(file);
+-		if (res != CURLE_OK)
+-			sceIoRemove(asyncDest);
++		bool compressed = attempt == 0;
++		struct curl_slist *headers = setupRequest(h, r, compressed, progress, errbuf);
++		SceUID fd = -1;
++		if (r->dest)
++		{
++			fd = sceIoOpen(r->dest, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
++			if (fd < 0)
++			{
++				curl_slist_free_all(headers);
++				memset(out, 0, sizeof(NetResponse));
++				out->code = CURLE_WRITE_ERROR;
++				strncpy(out->error, "can't open the destination file", sizeof(out->error) - 1);
++				return CURLE_WRITE_ERROR;
++			}
++			curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, write_file);
++			curl_easy_setopt(h, CURLOPT_WRITEDATA, &fd);
++		}
++		else
++		{
++			buffer->length = 0;
++			curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, write_buffer);
++			curl_easy_setopt(h, CURLOPT_WRITEDATA, buffer);
++		}
++		res = curl_easy_perform(h);
++		curl_slist_free_all(headers);
++		if (fd >= 0)
++		{
++			sceIoClose(fd);
++			if (res != CURLE_OK) sceIoRemove(r->dest);
++		}
++		keepResponse(h, res, errbuf, out, compressed);
++		if (res != CURLE_BAD_CONTENT_ENCODING || stopAsyncDownload) break;
+ 	}
++	return res;
++}
++
++#define FILE_DOWNLOAD   0
++#define STRING_DOWNLOAD 1
++#define DOWNLOAD_END    2
++static volatile uint8_t asyncMode = DOWNLOAD_END;
++static NetRequest asyncReq;
++static long asyncConTime = 10L;
++static const uint8_t JSON = 0;
++static const uint8_t XWWW = 1;
++
++static int downloadThread(unsigned int args, void* arg)
++{
++	NetBuffer buffer = {NULL, 0, 0};
++	asyncReq.lowSpeedTime = asyncConTime;
++	int res = performRequest(curl_handle, &asyncReq, asyncMode == STRING_DOWNLOAD ? &buffer : NULL, true, &lastAsync);
+ 	if (asyncMode == STRING_DOWNLOAD)
+ 	{
+-		if (res != CURLE_OK)
++		if (res != CURLE_OK || buffer.ptr == NULL)
+ 		{
+-			delete buffer->ptr;
++			free(buffer.ptr);
+ 			asyncStrRes = NULL;
+ 			asyncResSize = 0;
+ 		}
+ 		else
+ 		{
+-			asyncStrRes = buffer->ptr;
+-			asyncResSize = buffer->length;
++			asyncStrRes = buffer.ptr;
++			asyncResSize = buffer.length;
+ 		}
+-		delete buffer;
+ 	}
++	freeRequest(&asyncReq);
+ 	asyncMode = DOWNLOAD_END;
+ 	async_task_num--;
+ 	asyncResult = 1;
+ 	sceKernelExitDeleteThread(0);
+ 	return 0;
+ }
+-
+ static int lua_initFTP(lua_State *L) {
+ 	int argc = lua_gettop(L);
+ 	#ifndef SKIP_ERROR_HANDLING
+@@ -344,7 +526,9 @@ static int lua_init(lua_State *L) {
+ 	}
+ 	sceNetCtlInit();
+ 	sceHttpInit(1*1024*1024);
++	share_init();
+ 	curl_handle = curl_easy_init();
++	sync_handle = curl_easy_init();
+ 	isNet = 1;
+ 	return 0;
+ }
+@@ -381,6 +565,10 @@ static int lua_term(lua_State *L) {
+ 	if (!isNet) return luaL_error(L, "Network is not inited");
+ 	#endif
+ 	curl_easy_cleanup(curl_handle);
++	curl_easy_cleanup(sync_handle);
++	curl_handle = NULL;
++	sync_handle = NULL;
++	share_term();
+ 	sceHttpTerm();
+ 	sceNetCtlTerm();
+ 	sceNetTerm();
+@@ -597,272 +785,96 @@ static int lua_connect(lua_State *L)
+ static int lua_download(lua_State *L){
+ 	int argc = lua_gettop(L);
+ 	#ifndef SKIP_ERROR_HANDLING
+-	if (argc < 2 || argc > 12) return luaL_error(L, "wrong number of arguments");
+-	if (asyncMode != DOWNLOAD_END) return luaL_error(L, "cannot download file when async download is active");
++	if (argc < 2 || argc > 13) return luaL_error(L, "wrong number of arguments");
+ 	if (!isNet) return luaL_error(L, "Network is not inited");
+ 	#endif
+-	const char* url = luaL_checkstring(L,1);
+-	const char* file = luaL_checkstring(L,2);
+-	const char* useragent = (argc >= 3) ? luaL_checkstring(L,3) : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.36";
+-	uint8_t method = (argc >= 4) ? luaL_checkinteger(L,4) : SCE_HTTP_METHOD_GET;
+-	const char* postdata = (argc >= 5) ? luaL_checkstring(L,5) : NULL;
+-	uint8_t contentType = (argc >= 6) ? luaL_checkinteger(L,6) : XWWW;
+-	const char* cookie = (argc >= 7) ? luaL_checkstring(L,7) : NULL;
+-	int postsize = (argc >= 5) ? strlen(postdata) : 0;
+-	const char* header1 = (argc >= 8) ? luaL_checkstring(L,8) : NULL;
+-	const char* header2 = (argc >= 9) ? luaL_checkstring(L,9) : NULL;
+-	const char* header3 = (argc >= 10) ? luaL_checkstring(L,10) : NULL;
+-	const char* header4 = (argc >= 11) ? luaL_checkstring(L,11) : NULL;
+-	const char* proxy = (argc >= 12) ? luaL_checkstring(L,12) : NULL;
+-	const char* proxyAuth = (argc >= 13) ? luaL_checkstring(L,13) : NULL;
+-	curl_easy_reset(curl_handle);
+-	curl_easy_setopt(curl_handle, CURLOPT_URL, url);
+-	curl_easy_setopt(curl_handle, CURLOPT_COOKIE, cookie);
+-	if (proxy != NULL && strlen(proxy) > 2)
+-		curl_easy_setopt(curl_handle, CURLOPT_PROXY, proxy);
+-	if (proxyAuth != NULL && strlen(proxyAuth) > 2)
+-		curl_easy_setopt(curl_handle, CURLOPT_PROXYUSERPWD, proxyAuth);
+-	switch (method){
+-	case SCE_HTTP_METHOD_GET:
+-		curl_easy_setopt(curl_handle, CURLOPT_HTTPGET, 1L);
+-		break;
+-	case SCE_HTTP_METHOD_POST:
+-		curl_easy_setopt(curl_handle, CURLOPT_POST, 1L);
+-		if (postdata != NULL){
+-			curl_easy_setopt(curl_handle, CURLOPT_POSTFIELDS, postdata);
+-			curl_easy_setopt(curl_handle, CURLOPT_POSTFIELDSIZE, postsize * 1L);
+-		}
+-		break;
+-	case SCE_HTTP_METHOD_HEAD:
+-		curl_easy_setopt(curl_handle, CURLOPT_NOBODY, 1L);
+-		break;
+-	default:
+-		break;
+-	}
+-	curl_easy_setopt(curl_handle, CURLOPT_USERAGENT, useragent);
+-	curl_easy_setopt(curl_handle, CURLOPT_SSL_VERIFYHOST, 0L);
+-	curl_easy_setopt(curl_handle, CURLOPT_SSL_VERIFYPEER, 0L);
+-	curl_easy_setopt(curl_handle, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+-	curl_easy_setopt(curl_handle, CURLOPT_CONNECTTIMEOUT, 10L);
+-	curl_easy_setopt(curl_handle, CURLOPT_FOLLOWLOCATION, 1L);
+-	curl_easy_setopt(curl_handle, CURLOPT_LOW_SPEED_TIME, 10L);
+-	curl_easy_setopt(curl_handle, CURLOPT_LOW_SPEED_LIMIT, 1L);
+-	curl_easy_setopt(curl_handle, CURLOPT_NOPROGRESS, 1L);
+-	curl_easy_setopt(curl_handle, CURLOPT_WRITEFUNCTION, write_cb);	
+-	SceUID fh = sceIoOpen(file, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+-	curl_easy_setopt(curl_handle, CURLOPT_WRITEDATA, &fh);
+-	struct curl_slist *headerchunk = NULL;
+-	headerchunk = curl_slist_append(headerchunk, "Accept: */*");
+-	switch (contentType)
+-	{	
+-	case JSON:
+-		headerchunk = curl_slist_append(headerchunk, "Content-Type: application/json");
+-		break;
+-	case XWWW:
+-		headerchunk = curl_slist_append(headerchunk, "Content-Type: application/x-www-form-urlencoded");
+-		break;
+-	}
+-	headerchunk = curl_slist_append(headerchunk, "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.36");
+-	char content_length[32];
+-	sprintf(content_length, "Content-Length: %i", method == SCE_HTTP_METHOD_POST && postdata != NULL ? asyncPostsize : 0);
+-	headerchunk = curl_slist_append(headerchunk, content_length);
+-	if (header1)
+-		headerchunk = curl_slist_append(headerchunk, header1);
+-	if (header2)
+-		headerchunk = curl_slist_append(headerchunk, header2);
+-	if (header3)
+-		headerchunk = curl_slist_append(headerchunk, header3);
+-	if (header4)
+-		headerchunk = curl_slist_append(headerchunk, header4);
+-	curl_easy_setopt(curl_handle, CURLOPT_HTTPHEADER, headerchunk);
+-	curl_easy_perform(curl_handle);
+-	curl_slist_free_all(headerchunk);
+-	sceIoClose(fh);
++	NetRequest r;
++	readRequest(L, &r, true, argc);
++	performRequest(sync_handle, &r, NULL, false, &lastSync);
++	freeRequest(&r);
+ 	return 0;
+ }
+ 
+-static int lua_downloadasync(lua_State *L){
++static int startAsync(lua_State *L, bool file)
++{
+ 	int argc = lua_gettop(L);
+ 	#ifndef SKIP_ERROR_HANDLING
+-	if (argc < 2 || argc > 13) return luaL_error(L, "wrong number of arguments");
++	if (argc < 1 || argc > 13) return luaL_error(L, "wrong number of arguments");
+ 	if (async_task_num == ASYNC_TASKS_MAX) return luaL_error(L, "cannot start more async tasks.");
+ 	if (!isNet) return luaL_error(L, "Network is not inited");
+ 	#endif
+-	const char* url = luaL_checkstring(L,1);
+-	const char* file = luaL_checkstring(L,2);
+-	const char* useragent = (argc >= 3) ? luaL_checkstring(L,3) : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.36";
+-	asyncMethod = (argc >= 4) ? luaL_checkinteger(L,4) : SCE_HTTP_METHOD_GET;
+-	const char* postdata = (argc >= 5) ? luaL_checkstring(L,5) : NULL;
+-	asyncPostsize = (argc >= 5) ? strlen(postdata) : 0;
+-	asyncContentType = (argc >= 6) ? luaL_checkinteger(L,6) : XWWW;
+-	const char* cookie = (argc >= 7) ? luaL_checkstring(L,7) : "";
+-	const char* header1 = (argc >= 8) ? luaL_checkstring(L,8) : "";
+-	const char* header2 = (argc >= 9) ? luaL_checkstring(L,9) : "";
+-	const char* header3 = (argc >= 10) ? luaL_checkstring(L,10) : "";
+-	const char* header4 = (argc >= 11) ? luaL_checkstring(L,11) : "";
+-	const char* proxy = (argc >= 12) ? luaL_checkstring(L,12) : "";
+-	const char* proxyAuth = (argc >= 13) ? luaL_checkstring(L,13) : "";
+-	sprintf(asyncCookie, cookie);
+-	sprintf(asyncUrl, url);
+-	sprintf(asyncDest, file);
+-	sprintf(asyncUseragent, useragent);
+-	sprintf(asyncHeader1, header1);
+-	sprintf(asyncHeader2, header2);
+-	sprintf(asyncHeader3, header3);
+-	sprintf(asyncHeader4, header4);
+-	sprintf(asyncProxy, proxy);
+-	sprintf(asyncProxyAuth, proxyAuth);
+-	if (postdata != NULL) sprintf(asyncPostdata, postdata);
+-	else asyncPostdata[0] = 0;
++	freeRequest(&asyncReq);
++	readRequest(L, &asyncReq, file, argc);
+ 	async_task_num++;
+-	asyncMode = FILE_DOWNLOAD;
++	asyncMode = file ? FILE_DOWNLOAD : STRING_DOWNLOAD;
++	total_bytes = 0xFFFFFFFF;
++	downloaded_bytes = 0;
++	stopAsyncDownload = false;
+ 	SceUID thd = sceKernelCreateThread("Net Downloader Thread", &downloadThread, 0x10000100, 0x100000, 0, 0, NULL);
+ 	if (thd < 0)
+ 	{
++		freeRequest(&asyncReq);
++		async_task_num--;
++		asyncMode = DOWNLOAD_END;
+ 		asyncResult = -1;
+ 		return 0;
+ 	}
+-	total_bytes = 0xFFFFFFFF;
+-	downloaded_bytes = 0;
+ 	asyncResult = 0;
+-	stopAsyncDownload = false;
+ 	sceKernelStartThread(thd, 0, NULL);
+ 	return 0;
+ }
+ 
++static int lua_downloadasync(lua_State *L){
++	return startAsync(L, true);
++}
++
+ static int lua_string(lua_State *L){
+ 	int argc = lua_gettop(L);
+ 	#ifndef SKIP_ERROR_HANDLING
+ 	if (argc < 1 || argc > 12) return luaL_error(L, "wrong number of arguments");
+-	if (asyncMode != DOWNLOAD_END) return luaL_error(L, "cannot download file when async download is active");
+ 	if (!isNet) return luaL_error(L, "Network is not inited");
+ 	#endif
+-	const char* url = luaL_checkstring(L,1);
+-	const char* useragent = (argc >= 2) ? luaL_checkstring(L,2) : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.36";
+-	uint8_t method = (argc >= 3) ? luaL_checkinteger(L,3) : SCE_HTTP_METHOD_GET;
+-	const char* postdata = (argc >= 4) ? luaL_checkstring(L,4) : NULL;
+-	uint8_t contentType = (argc >= 5) ? luaL_checkinteger(L,5) : XWWW;
+-	const char* cookie = (argc >= 6) ? luaL_checkstring(L,6) : NULL;
+-	int postsize = (argc >= 4) ? strlen(postdata) : 0;
+-	const char* header1 = (argc >= 7) ? luaL_checkstring(L,7) : NULL;
+-	const char* header2 = (argc >= 8) ? luaL_checkstring(L,8) : NULL;
+-	const char* header3 = (argc >= 9) ? luaL_checkstring(L,9) : NULL;
+-	const char* header4 = (argc >= 10) ? luaL_checkstring(L,10) : NULL;
+-	const char* proxy = (argc >= 11) ? luaL_checkstring(L,11) : NULL;
+-	const char* proxyAuth = (argc >= 12) ? luaL_checkstring(L,12) : NULL;
+-	curl_easy_reset(curl_handle);
+-	curl_easy_setopt(curl_handle, CURLOPT_URL, url);
+-	curl_easy_setopt(curl_handle, CURLOPT_COOKIE, cookie);
+-	if (proxy != NULL && strlen(proxy) > 2)
+-		curl_easy_setopt(curl_handle, CURLOPT_PROXY, proxy);
+-	if (proxyAuth != NULL && strlen(proxyAuth) > 2)
+-		curl_easy_setopt(curl_handle, CURLOPT_PROXYUSERPWD, proxyAuth);
+-	switch (method)
+-	{
+-	case SCE_HTTP_METHOD_GET:
+-		curl_easy_setopt(curl_handle, CURLOPT_HTTPGET, 1L);
+-		break;
+-	case SCE_HTTP_METHOD_POST:
+-		curl_easy_setopt(curl_handle, CURLOPT_POST, 1L);
+-		if (postdata != NULL){
+-			curl_easy_setopt(curl_handle, CURLOPT_POSTFIELDS, postdata);
+-			curl_easy_setopt(curl_handle, CURLOPT_POSTFIELDSIZE, postsize * 1L);
+-		}
+-		break;
+-	case SCE_HTTP_METHOD_HEAD:
+-		curl_easy_setopt(curl_handle, CURLOPT_NOBODY, 1L);
+-		break;
+-	default:
+-		break;
+-	}
+-	curl_easy_setopt(curl_handle, CURLOPT_USERAGENT, useragent);
+-	curl_easy_setopt(curl_handle, CURLOPT_SSL_VERIFYHOST, 0L);
+-	curl_easy_setopt(curl_handle, CURLOPT_SSL_VERIFYPEER, 0L);
+-	curl_easy_setopt(curl_handle, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+-	curl_easy_setopt(curl_handle, CURLOPT_CONNECTTIMEOUT, 10L);
+-	curl_easy_setopt(curl_handle, CURLOPT_FOLLOWLOCATION, 1L);
+-	curl_easy_setopt(curl_handle, CURLOPT_LOW_SPEED_TIME, 10L);
+-	curl_easy_setopt(curl_handle, CURLOPT_LOW_SPEED_LIMIT, 1L);
+-	curl_easy_setopt(curl_handle, CURLOPT_NOPROGRESS, 1L);
+-	NetString *buffer = new NetString();
+-	curl_easy_setopt(curl_handle, CURLOPT_WRITEFUNCTION, write_str);
+-	curl_easy_setopt(curl_handle, CURLOPT_WRITEDATA, buffer);
+-	struct curl_slist *headerchunk = NULL;
+-	headerchunk = curl_slist_append(headerchunk, "Accept: */*");
+-	switch (contentType)
+-	{	
+-	case JSON:
+-		headerchunk = curl_slist_append(headerchunk, "Content-Type: application/json");
+-		break;
+-	case XWWW:
+-		headerchunk = curl_slist_append(headerchunk, "Content-Type: application/x-www-form-urlencoded");
+-		break;
+-	}
+-	headerchunk = curl_slist_append(headerchunk, "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.36");
+-	char content_length[32];
+-	sprintf(content_length, "Content-Length: %i", method == SCE_HTTP_METHOD_POST && postdata != NULL ? asyncPostsize : 0);
+-	headerchunk = curl_slist_append(headerchunk, content_length);
+-	if (header1)
+-		headerchunk = curl_slist_append(headerchunk, header1);
+-	if (header2)
+-		headerchunk = curl_slist_append(headerchunk, header2);
+-	if (header3)
+-		headerchunk = curl_slist_append(headerchunk, header3);
+-	if (header4)
+-		headerchunk = curl_slist_append(headerchunk, header4);
+-	curl_easy_setopt(curl_handle, CURLOPT_HTTPHEADER, headerchunk);
+-	curl_easy_perform(curl_handle);
+-	curl_slist_free_all(headerchunk);
+-	lua_pushstring(L,(const char*)buffer->ptr);
+-	free(buffer->ptr);
+-	delete buffer;
++	NetRequest r;
++	readRequest(L, &r, false, argc);
++	NetBuffer buffer = {NULL, 0, 0};
++	performRequest(sync_handle, &r, &buffer, false, &lastSync);
++	freeRequest(&r);
++	if (buffer.ptr) lua_pushlstring(L, (const char*)buffer.ptr, buffer.length);
++	else lua_pushstring(L, "");
++	free(buffer.ptr);
+ 	return 1;
+ }
+ 
+ static int lua_stringasync(lua_State *L){
+-	int argc = lua_gettop(L);
+-	#ifndef SKIP_ERROR_HANDLING
+-	if (argc < 1 || argc > 13) return luaL_error(L, "wrong number of arguments");
+-	if (async_task_num == ASYNC_TASKS_MAX) return luaL_error(L, "cannot start more async tasks.");
+-	if (!isNet) return luaL_error(L, "Network is not inited");
+-	#endif
+-	const char* url = luaL_checkstring(L,1);
+-	const char* useragent = (argc >= 2) ? luaL_checkstring(L,2) : "lpp-vita app";
+-	asyncMethod = (argc >= 3) ? luaL_checkinteger(L,3) : SCE_HTTP_METHOD_GET;
+-	const char* postdata = (argc >= 4) ? luaL_checkstring(L,4) : NULL;
+-	asyncPostsize = (argc >= 4) ? strlen(postdata) : 0;
+-	asyncContentType = (argc >= 5) ? luaL_checkinteger(L,5) : XWWW;
+-	const char* cookie = (argc >= 6) ? luaL_checkstring(L,6) : "";
+-	const char* header1 = (argc >= 7) ? luaL_checkstring(L,7) : "";
+-	const char* header2 = (argc >= 8) ? luaL_checkstring(L,8) : "";
+-	const char* header3 = (argc >= 9) ? luaL_checkstring(L,9) : "";
+-	const char* header4 = (argc >= 10) ? luaL_checkstring(L,10) : "";
+-	const char* proxy = (argc >= 12) ? luaL_checkstring(L,12) : "";
+-	const char* proxyAuth = (argc >= 13) ? luaL_checkstring(L,13) : "";
+-	sprintf(asyncCookie, cookie);
+-	sprintf(asyncUrl, url);
+-	sprintf(asyncUseragent, useragent);
+-	sprintf(asyncHeader1, header1);
+-	sprintf(asyncHeader2, header2);
+-	sprintf(asyncHeader3, header3);
+-	sprintf(asyncHeader4, header4);
+-	sprintf(asyncProxy, proxy);
+-	sprintf(asyncProxyAuth, proxyAuth);
+-	if (postdata != NULL) sprintf(asyncPostdata, postdata);
+-	else asyncPostdata[0] = 0;
+-	async_task_num++;
+-	asyncMode = STRING_DOWNLOAD;
+-	SceUID thd = sceKernelCreateThread("Net Downloader Thread", &downloadThread, 0x10000100, 0x100000, 0, 0, NULL);
+-	if (thd < 0)
++	return startAsync(L, false);
++}
++
++// Network.getLastResponse([sync]): what the last finished async request (or the last sync one) got
++// -> {status = 200, code = 0, url = final URL, contentType = "...", error = "...", seconds = 0.4, bytes = 1234, compressed = true}
++static int lua_lastresponse(lua_State *L)
++{
++	NetResponse *r = lua_toboolean(L, 1) ? &lastSync : &lastAsync;
++	lua_newtable(L);
++	lua_pushinteger(L, r->status); lua_setfield(L, -2, "status");
++	lua_pushinteger(L, r->code); lua_setfield(L, -2, "code");
++	lua_pushstring(L, r->url); lua_setfield(L, -2, "url");
++	lua_pushstring(L, r->contentType); lua_setfield(L, -2, "contentType");
++	lua_pushstring(L, r->error); lua_setfield(L, -2, "error");
++	lua_pushnumber(L, r->seconds); lua_setfield(L, -2, "seconds");
++	lua_pushnumber(L, (double)r->bytes); lua_setfield(L, -2, "bytes");
++	lua_pushboolean(L, r->decoded); lua_setfield(L, -2, "compressed");
++	return 1;
++}
++
++// Network.clearCookies(): forgets every cookie the sites set during this session
++static int lua_clearcookies(lua_State *L)
++{
++	if (isNet && sync_handle)
+ 	{
+-		asyncResult = -1;
+-		return 0;
++		curl_easy_setopt(sync_handle, CURLOPT_SHARE, curl_share);
++		curl_easy_setopt(sync_handle, CURLOPT_COOKIEFILE, "");
++		curl_easy_setopt(sync_handle, CURLOPT_COOKIELIST, "ALL");
+ 	}
+-	total_bytes = 0xFFFFFFFF;
+-	downloaded_bytes = 0;
+-	asyncResult = 0;
+-	stopAsyncDownload = false;
+-	sceKernelStartThread(thd, 0, NULL);
+ 	return 0;
+ }
+ 
+@@ -934,6 +946,8 @@ static const luaL_Reg Network_functions[] = {
+   {"setConnectionTime",   lua_setcontime},
+   {"getConnectionTime",   lua_getcontime},
+   {"stopCurrentDownload", lua_stopdownload},
++  {"getLastResponse",     lua_lastresponse},
++  {"clearCookies",        lua_clearcookies},
+   {0, 0}
+ };
+ 
+@@ -948,7 +962,14 @@ static const luaL_Reg Socket_functions[] = {
+   {0, 0}
+ };
+ 
++void luaHtml_init(lua_State *L);
++void luaJson_init(lua_State *L);
++void luaSelect_init(lua_State *L);
++
+ void luaNetwork_init(lua_State *L) {
++	luaHtml_init(L);
++	luaJson_init(L);
++	luaSelect_init(L);
+ 	uint8_t GET_METHOD = SCE_HTTP_METHOD_GET;
+ 	uint8_t POST_METHOD = SCE_HTTP_METHOD_POST;
+ 	uint8_t HEAD_METHOD = SCE_HTTP_METHOD_HEAD;
+@@ -964,6 +985,10 @@ void luaNetwork_init(lua_State *L) {
+ 	if (isNet)
+ 	{
+ 		curl_easy_cleanup(curl_handle);
++		curl_easy_cleanup(sync_handle);
++		curl_handle = NULL;
++		sync_handle = NULL;
++		share_term();
+ 		sceHttpTerm();
+ 		sceNetCtlTerm();
+ 		sceNetTerm();
+@@ -987,6 +1012,22 @@ void luaNetwork_init(lua_State *L) {
+ 	lua_newtable(L);
+ 	luaL_setfuncs(L, Network_functions, 0);
+ 	lua_setglobal(L, "Network");
++	// OTAKIO_ENGINE: what this engine can do, for scripts that must also run on older engines
++	lua_newtable(L);
++	lua_pushinteger(L, OTAKIO_ENGINE_VERSION); lua_setfield(L, -2, "version");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "gzip");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "cookies");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "response");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "plainArgs");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "gif");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "avif");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "imageLane");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "htmlNative");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "jsonNative");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "selectNative");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "hashNative");
++	lua_pushboolean(L, 1); lua_setfield(L, -2, "filters");
++	lua_setglobal(L, "OTAKIO_ENGINE");
+ 	lua_newtable(L);
+ 	luaL_setfuncs(L, Socket_functions, 0);
+ 	lua_setglobal(L, "Socket");
+diff --git a/source/luaPlayer.cpp b/source/luaPlayer.cpp
+index ef53513..a9e910f 100644
+--- a/source/luaPlayer.cpp
++++ b/source/luaPlayer.cpp
+@@ -40,7 +40,8 @@
+ static lua_State *L;
+ 
+ char errorMex[1024];
+-// lua-compat
++// lua-compat (LuaJIT 2.1 ships its own)
++#if LUAJIT_VERSION_NUM < 20100
+ void luaL_setfuncs (lua_State *L, const luaL_Reg *l, int nup) {
+   luaL_checkstack(L, nup+1, "too many upvalues");
+   for (; l->name != NULL; l++) {  /* fill the table with given functions */
+@@ -53,6 +54,7 @@ void luaL_setfuncs (lua_State *L, const luaL_Reg *l, int nup) {
+   }
+   lua_pop(L, nup);  /* remove upvalues */
+ }
++#endif
+ 
+ const char *runScript(const char* script, bool isStringBuffer)
+ {
+diff --git a/source/luaSelect.cpp b/source/luaSelect.cpp
+new file mode 100644
+index 0000000..b5f674a
+--- /dev/null
++++ b/source/luaSelect.cpp
+@@ -0,0 +1,933 @@
++// Otakio: HtmlNative.selector, the CSS selector matching of the app's html.lua in C. Parsing pages already ran in C
++// (luaHtml.cpp), but every select() still walked the tree in Lua, dozens of times per page.
++//
++// The first select on a tree indexes it in C (in steps): each element's tag, parent, previous element sibling,
++// position among its siblings, subtree range and attributes, in document order. Every select on that tree then runs
++// on the index with no Lua table reads; html.lua's trees are never changed after parsing. The index is kept on the
++// tree's top node and goes away with it.
++//
++// The selector is still parsed by html.lua (parseSelectorGroup, cached); this file compiles that parsed form into C
++// structures and runs it: the same walk order, the same tests, the same results as html.lua's selectCompiled,
++// matchSteps and matchCompound. The few tests that need Lua patterns or a node's text (:contains, :containsOwn,
++// :matches, :matchesOwn, :nth-child with an expression) call back into Lua through the `test` function the caller
++// passes.
++//
++// HtmlNative.selector(root, group, firstOnly, ElementsMeta, test) -> selector
++// selector:step([nodes]) -> true, result when done (an Elements list, or the first element / nil when firstOnly);
++//                           false while there is more; nil, error when `test` failed; nil, nil when the root isn't
++//                           an element of an indexed tree (the caller then uses the Lua walk)
++// Steps let a coroutine give the frame back between them, like the Lua walk.
++//
++// `test(node, t)` returns true/false, or nil, error.
++//
++// HashNative.sha256(bytes) -> the lowercase hex SHA-256 of a string (sha256.lua in C).
++//
++// Strings in LuaJIT are interned, so two strings with the same bytes are the same object: tags, attribute names and
++// whole values are compared by pointer.
++#include <stdlib.h>
++#include <string.h>
++#include <new>
++#include <string>
++#include <vector>
++#include <unordered_map>
++extern "C" {
++#include <lua.h>
++#include <lauxlib.h>
++}
++
++namespace {
++
++const char *SELECTOR_META = "Otakio.HtmlSelector";
++const char *INDEX_META = "Otakio.HtmlIndex";
++const char *INDEX_KEY = "__selectorIndex"; // field of the tree's top node
++
++// selector environment
++const int E_ROOT = 1, E_RESULTS = 2, E_TEST = 3, E_TESTS = 4, E_STRS = 5, E_INDEX = 6;
++// index environment
++const int X_NODES = 1;
++
++// --- the tree index
++
++struct Attr {
++	const char *name;
++	const char *val; // nullptr when the value isn't a string
++	size_t len;
++};
++
++struct Frame {
++	int node;     // index of the element whose children are being read
++	int child;    // children read so far
++	int lastEl;   // last element child seen (previous sibling of the next one)
++	int count;    // element children seen
++};
++
++struct Index {
++	std::vector<int> parent, end, prevEl, elIdx, elTotal, attrStart;
++	std::vector<const char *> tag;
++	std::vector<unsigned char> flags; // F_DOC, F_NOTEMPTY
++	std::vector<Attr> attrs;
++	std::unordered_map<const void *, int> pos;
++	std::vector<Frame> frames; // the build, between steps
++	bool complete = false;
++	bool started = false;
++	const char *docTag = nullptr, *classKey = nullptr, *idKey = nullptr;
++};
++const unsigned char F_DOC = 1, F_NOTEMPTY = 2;
++
++inline bool isspaceLua(unsigned char c)
++{
++	return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
++}
++
++// keys used while indexing, pushed on the stack by the caller at these slots
++struct Keys {
++	int tag, children, isDoc, t, attrs;
++};
++
++// records the element on top of the stack (its tag string already read) and returns its index
++int addElement(lua_State *L, Index *x, int nodes, const Keys &k, const char *tag, int parent)
++{
++	int el = lua_gettop(L);
++	int i = (int)x->tag.size();
++	lua_pushvalue(L, el);
++	lua_rawseti(L, nodes, i + 1);
++	x->pos[lua_topointer(L, el)] = i;
++	x->tag.push_back(tag);
++	x->parent.push_back(parent);
++	x->end.push_back(i + 1);
++	x->prevEl.push_back(-1);
++	x->elIdx.push_back(1);
++	x->elTotal.push_back(1);
++	unsigned char f = 0;
++	if (tag == x->docTag) {
++		lua_pushvalue(L, k.isDoc);
++		lua_rawget(L, el);
++		if (lua_toboolean(L, -1)) f |= F_DOC;
++		lua_pop(L, 1);
++	}
++	x->flags.push_back(f);
++	x->attrStart.push_back((int)x->attrs.size());
++	lua_pushvalue(L, k.attrs);
++	lua_rawget(L, el);
++	if (lua_istable(L, -1)) {
++		lua_pushnil(L);
++		while (lua_next(L, -2)) {
++			if (lua_type(L, -2) == LUA_TSTRING) {
++				Attr a;
++				a.name = lua_tostring(L, -2);
++				a.len = 0;
++				a.val = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &a.len) : nullptr;
++				x->attrs.push_back(a);
++			}
++			lua_pop(L, 1);
++		}
++	}
++	lua_pop(L, 1);
++	return i;
++}
++
++// indexes up to `budget` elements; true when the index is complete. `top` is the tree's top node.
++bool buildIndex(lua_State *L, Index *x, int nodes, int top, const Keys &k, long &budget)
++{
++	if (!x->started) {
++		x->started = true;
++		lua_pushvalue(L, top);
++		lua_pushvalue(L, k.tag);
++		lua_rawget(L, top);
++		const char *tag = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : nullptr;
++		lua_pop(L, 1);
++		int i = addElement(L, x, nodes, k, tag, -1);
++		lua_pop(L, 1);
++		x->frames.push_back(Frame{i, 0, -1, 0});
++	}
++	int base = lua_gettop(L);
++	while (!x->frames.empty()) {
++		Frame &f = x->frames.back();
++		lua_settop(L, base);
++		lua_rawgeti(L, nodes, f.node + 1);
++		lua_pushvalue(L, k.children);
++		lua_rawget(L, -2);
++		bool done = true;
++		if (lua_istable(L, -1)) {
++			lua_rawgeti(L, -1, ++f.child);
++			done = lua_isnil(L, -1);
++		}
++		if (done) {
++			x->end[f.node] = (int)x->tag.size();
++			x->frames.pop_back();
++			continue;
++		}
++		if (!lua_istable(L, -1)) continue;
++		lua_pushvalue(L, k.tag);
++		lua_rawget(L, -2);
++		bool isEl = lua_toboolean(L, -1) != 0;
++		const char *tag = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : nullptr;
++		lua_pop(L, 1);
++		if (!isEl) {
++			// a text node: html.lua's :empty fails on any non-blank text
++			if (!(x->flags[f.node] & F_NOTEMPTY)) {
++				lua_pushvalue(L, k.t);
++				lua_rawget(L, -2);
++				size_t n = 0;
++				const char *s = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &n) : nullptr;
++				for (size_t j = 0; s && j < n; j++) {
++					if (!isspaceLua((unsigned char)s[j])) {
++						x->flags[f.node] |= F_NOTEMPTY;
++						break;
++					}
++				}
++			}
++			continue;
++		}
++		int parent = f.node;
++		x->flags[parent] |= F_NOTEMPTY;
++		int i = addElement(L, x, nodes, k, tag, parent);
++		Frame &pf = x->frames.back(); // addElement doesn't touch frames, but keep the reference honest
++		x->prevEl[i] = pf.lastEl;
++		pf.lastEl = i;
++		x->elIdx[i] = ++pf.count;
++		x->frames.push_back(Frame{i, 0, -1, 0});
++		if (--budget <= 0 && !x->frames.empty()) {
++			lua_settop(L, base);
++			return false;
++		}
++	}
++	lua_settop(L, base);
++	// element counts per parent
++	size_t n = x->tag.size();
++	std::vector<int> count(n, 0);
++	for (size_t i = 0; i < n; i++) if (x->parent[i] >= 0) count[x->parent[i]]++;
++	for (size_t i = 0; i < n; i++) if (x->parent[i] >= 0) x->elTotal[i] = count[x->parent[i]];
++	x->complete = true;
++	x->frames.shrink_to_fit();
++	return true;
++}
++
++int lua_indexgc(lua_State *L)
++{
++	Index *x = (Index *)luaL_checkudata(L, 1, INDEX_META);
++	x->~Index();
++	return 0;
++}
++
++// --- compiled selectors
++
++enum Kind { K_CLASS, K_ID, K_ATTR, K_NOT, K_HAS, K_NTH, K_NTHLAST, K_EMPTY, K_LUA };
++enum Op { OP_NONE, OP_EQ, OP_PRE, OP_SUF, OP_SUB, OP_WORD, OP_DASH, OP_NE, OP_OTHER };
++enum Filter { F_NONE, F_EQ, F_LT, F_GT, F_OTHER };
++
++struct Str {
++	const char *p = nullptr;
++	size_t n = 0;
++};
++
++struct Group;
++struct Test {
++	Kind kind = K_LUA;
++	Str a, b;
++	Op op = OP_NONE;
++	lua_Number num = 0;
++	int ref = 0; // index of the test table in the env's tests list (for `test`)
++	Group *sub = nullptr;
++};
++struct Step {
++	Str tag; // p == nullptr: any
++	char comb = ' ';
++	std::vector<Test> tests;
++};
++struct Part {
++	std::vector<Step> steps;
++	bool relChild = false; // a leading ">"
++	Filter filter = F_NONE;
++	lua_Number filterN = 0;
++};
++struct Group {
++	std::vector<Part> parts;
++};
++
++struct Selector {
++	bool firstOnly = false;
++	bool started = false;
++	bool done = false;
++	bool failed = false;
++	bool noIndex = false;
++	size_t phase = 0; // 0: the plain parts; p > 0: the part p - 1, which has an :eq/:lt/:gt filter
++	int root = -1;    // root's index in the tree index
++	int next = 0;     // next element index to visit in the walk
++	int resultCount = 0;
++	Group *group = nullptr;
++	std::vector<Group *> owned;
++	std::vector<int> matched;
++	std::string err;
++	~Selector()
++	{
++		for (Group *g : owned) delete g;
++	}
++};
++
++struct Compiler {
++	lua_State *L;
++	Selector *s;
++	int strs, tests; // env tables being filled (they keep the strings alive)
++
++	Str str(int i)
++	{
++		Str r;
++		if (lua_type(L, i) != LUA_TSTRING) return r;
++		r.p = lua_tolstring(L, i, &r.n);
++		lua_pushvalue(L, i);
++		lua_rawseti(L, strs, (int)lua_objlen(L, strs) + 1);
++		return r;
++	}
++
++	Str field(int t, int k)
++	{
++		lua_rawgeti(L, t, k);
++		Str r = str(lua_gettop(L));
++		lua_pop(L, 1);
++		return r;
++	}
++
++	Group *group(int g)
++	{
++		lua_checkstack(L, 16);
++		Group *out = new Group();
++		s->owned.push_back(out);
++		int n = (int)lua_objlen(L, g);
++		for (int i = 1; i <= n; i++) {
++			lua_rawgeti(L, g, i);
++			int steps = lua_gettop(L);
++			Part part;
++			if (lua_istable(L, steps)) {
++				lua_getfield(L, steps, "relative");
++				const char *rel = lua_tostring(L, -1);
++				part.relChild = rel && strcmp(rel, ">") == 0;
++				lua_pop(L, 1);
++				lua_getfield(L, steps, "filter");
++				if (lua_istable(L, -1)) {
++					lua_rawgeti(L, -1, 1);
++					lua_rawgeti(L, -2, 2);
++					const char *k = lua_tostring(L, -2);
++					part.filter = !k ? F_OTHER : strcmp(k, "eq") == 0 ? F_EQ : strcmp(k, "lt") == 0 ? F_LT : strcmp(k, "gt") == 0 ? F_GT : F_OTHER;
++					part.filterN = lua_tonumber(L, -1);
++					lua_pop(L, 2);
++				} else if (!lua_isnil(L, -1)) {
++					part.filter = F_OTHER;
++				}
++				lua_pop(L, 1);
++				int ns = (int)lua_objlen(L, steps);
++				for (int k = 1; k <= ns; k++) {
++					lua_rawgeti(L, steps, k);
++					part.steps.push_back(step(lua_gettop(L)));
++					lua_pop(L, 1);
++				}
++			}
++			out->parts.push_back(std::move(part));
++			lua_settop(L, steps - 1);
++		}
++		return out;
++	}
++
++	Step step(int st)
++	{
++		Step out;
++		if (!lua_istable(L, st)) return out;
++		lua_getfield(L, st, "comb");
++		const char *c = lua_tostring(L, -1);
++		out.comb = c && c[0] ? c[0] : ' ';
++		lua_pop(L, 1);
++		lua_getfield(L, st, "tests");
++		int tt = lua_gettop(L);
++		if (lua_istable(L, tt)) {
++			lua_getfield(L, tt, "tag");
++			out.tag = str(lua_gettop(L));
++			lua_pop(L, 1);
++			int n = (int)lua_objlen(L, tt);
++			for (int k = 1; k <= n; k++) {
++				lua_rawgeti(L, tt, k);
++				int t = lua_gettop(L);
++				Test test;
++				if (compileTest(t, test)) out.tests.push_back(test);
++				lua_settop(L, t - 1);
++			}
++		}
++		lua_settop(L, st);
++		return out;
++	}
++
++	// false for the tests html.lua's matchCompound ignores (eq/lt/gt, unknown kinds)
++	bool compileTest(int t, Test &test)
++	{
++		if (!lua_istable(L, t)) return false;
++		lua_rawgeti(L, t, 1);
++		const char *kind = lua_tostring(L, -1);
++		lua_pop(L, 1);
++		if (!kind) return false;
++		if (strcmp(kind, "class") == 0 || strcmp(kind, "id") == 0) {
++			test.kind = kind[0] == 'c' ? K_CLASS : K_ID;
++			test.a = field(t, 2);
++			if (!test.a.p) return asLua(t, test);
++		} else if (strcmp(kind, "attr") == 0) {
++			test.kind = K_ATTR;
++			test.a = field(t, 2);
++			if (!test.a.p) return asLua(t, test);
++			lua_rawgeti(L, t, 3);
++			const char *op = lua_tostring(L, -1);
++			lua_pop(L, 1);
++			if (op) {
++				test.b = field(t, 4);
++				if (!test.b.p) return asLua(t, test);
++				test.op = strcmp(op, "=") == 0 ? OP_EQ : strcmp(op, "^=") == 0 ? OP_PRE : strcmp(op, "$=") == 0 ? OP_SUF
++					: strcmp(op, "*=") == 0 ? OP_SUB : strcmp(op, "~=") == 0 ? OP_WORD : strcmp(op, "|=") == 0 ? OP_DASH
++					: strcmp(op, "!=") == 0 ? OP_NE : OP_OTHER;
++			}
++		} else if (strcmp(kind, "not") == 0 || strcmp(kind, "has") == 0) {
++			test.kind = kind[0] == 'n' ? K_NOT : K_HAS;
++			lua_rawgeti(L, t, 2);
++			if (!lua_istable(L, -1)) {
++				lua_pop(L, 1);
++				return asLua(t, test);
++			}
++			test.sub = group(lua_gettop(L));
++			lua_pop(L, 1);
++		} else if (strcmp(kind, "nth") == 0 || strcmp(kind, "nthlast") == 0) {
++			lua_rawgeti(L, t, 2);
++			bool num = lua_type(L, -1) == LUA_TNUMBER;
++			test.num = lua_tonumber(L, -1);
++			lua_pop(L, 1);
++			if (!num) return asLua(t, test);
++			test.kind = kind[3] == 'l' ? K_NTHLAST : K_NTH;
++		} else if (strcmp(kind, "empty") == 0) {
++			test.kind = K_EMPTY;
++		} else if (strcmp(kind, "contains") == 0 || strcmp(kind, "containsown") == 0 || strcmp(kind, "matches") == 0 ||
++		           strcmp(kind, "matchesown") == 0) {
++			return asLua(t, test);
++		} else {
++			return false;
++		}
++		return true;
++	}
++
++	bool asLua(int t, Test &test)
++	{
++		test.kind = K_LUA;
++		test.sub = nullptr;
++		lua_pushvalue(L, t);
++		test.ref = (int)lua_objlen(L, tests) + 1;
++		lua_rawseti(L, tests, test.ref);
++		return true;
++	}
++};
++
++// --- matching on the index
++
++struct Run {
++	lua_State *L;
++	Index *x;
++	Selector *s;
++	int nodes, testFn, testList; // stack slots for the Lua callbacks
++};
++
++const char *findPlain(const char *h, size_t hn, const char *n, size_t nn)
++{
++	if (nn == 0) return h;
++	if (nn > hn) return nullptr;
++	const char *end = h + hn - nn;
++	for (const char *p = h; p <= end; p++) {
++		p = (const char *)memchr(p, n[0], end - p + 1);
++		if (!p) return nullptr;
++		if (memcmp(p, n, nn) == 0) return p;
++	}
++	return nullptr;
++}
++
++// a whitespace-separated word of `s` equals `w` (gmatch "%S+")
++bool hasWord(const char *s, size_t n, const char *w, size_t wn)
++{
++	size_t i = 0;
++	while (i < n) {
++		while (i < n && isspaceLua((unsigned char)s[i])) i++;
++		size_t st = i;
++		while (i < n && !isspaceLua((unsigned char)s[i])) i++;
++		if (i > st && i - st == wn && memcmp(s + st, w, wn) == 0) return true;
++	}
++	return false;
++}
++
++inline const Attr *findAttr(const Index *x, int i, const char *name)
++{
++	int a = x->attrStart[i];
++	int e = i + 1 < (int)x->attrStart.size() ? x->attrStart[i + 1] : (int)x->attrs.size();
++	for (; a < e; a++) {
++		if (x->attrs[a].name == name) return &x->attrs[a];
++	}
++	return nullptr;
++}
++
++bool matchSteps(Run &r, int node, const Part &part, int k, int root);
++bool matchGroupAll(Run &r, int node, const Group &g);
++bool hasMatch(Run &r, int node, const Group &g);
++
++// test(node, t); false on error (the error is kept and the walk stops)
++bool callTest(Run &r, int node, int ref)
++{
++	if (r.s->failed) return false;
++	lua_State *L = r.L;
++	lua_checkstack(L, 8);
++	lua_pushvalue(L, r.testFn);
++	lua_rawgeti(L, r.nodes, node + 1);
++	lua_rawgeti(L, r.testList, ref);
++	lua_call(L, 2, 2);
++	bool ok = lua_toboolean(L, -2) != 0;
++	if (lua_isnil(L, -2)) {
++		const char *e = lua_tostring(L, -1);
++		if (e) {
++			r.s->failed = true;
++			r.s->err = e;
++		}
++	}
++	lua_pop(L, 2);
++	return ok;
++}
++
++bool matchCompound(Run &r, int i, const Step &st)
++{
++	const Index *x = r.x;
++	if (x->flags[i] & F_DOC) return false;
++	if (st.tag.p && st.tag.p != x->tag[i]) return false;
++	for (const Test &t : st.tests) {
++		bool ok = true;
++		switch (t.kind) {
++		case K_CLASS: {
++			const Attr *a = findAttr(x, i, x->classKey);
++			ok = a && a->val && hasWord(a->val, a->len, t.a.p, t.a.n);
++			break;
++		}
++		case K_ID: {
++			const Attr *a = findAttr(x, i, x->idKey);
++			ok = a && a->val == t.a.p;
++			break;
++		}
++		case K_ATTR: {
++			const Attr *a = findAttr(x, i, t.a.p);
++			if (!a) { ok = false; break; }
++			if (t.op == OP_NONE || t.op == OP_OTHER) break;
++			const char *v = a->val, *s = t.b.p;
++			size_t vn = a->len, sn = t.b.n;
++			if (!v) { ok = t.op == OP_NE; break; } // a non-string value never equals the string
++			switch (t.op) {
++			case OP_EQ: ok = v == s; break;
++			case OP_NE: ok = v != s; break;
++			case OP_PRE: ok = sn > 0 && sn <= vn && memcmp(v, s, sn) == 0; break;
++			case OP_SUF: ok = sn > 0 && sn <= vn && memcmp(v + vn - sn, s, sn) == 0; break;
++			case OP_SUB: ok = sn > 0 && findPlain(v, vn, s, sn) != nullptr; break;
++			case OP_WORD: ok = hasWord(v, vn, s, sn); break;
++			case OP_DASH: ok = v == s || (vn >= sn + 1 && memcmp(v, s, sn) == 0 && v[sn] == '-'); break;
++			default: break;
++			}
++			break;
++		}
++		case K_NOT: ok = !matchGroupAll(r, i, *t.sub); break;
++		case K_HAS: ok = hasMatch(r, i, *t.sub); break;
++		case K_NTH: ok = (lua_Number)x->elIdx[i] == t.num; break;
++		case K_NTHLAST: ok = (lua_Number)(x->elTotal[i] - x->elIdx[i] + 1) == t.num; break;
++		case K_EMPTY: ok = !(x->flags[i] & F_NOTEMPTY); break;
++		case K_LUA: ok = callTest(r, i, t.ref); break;
++		}
++		if (!ok || r.s->failed) return false;
++	}
++	return true;
++}
++
++// html.lua's matchSteps with idx = k + 1; root -1 stands for nil (no root), like a missing parent
++bool matchSteps(Run &r, int node, const Part &part, int k, int root)
++{
++	if (r.s->failed) return false;
++	const Step &st = part.steps[k];
++	if (!matchCompound(r, node, st)) return false;
++	const Index *x = r.x;
++	if (k == 0) return !part.relChild || x->parent[node] == root;
++	switch (st.comb) {
++	case ' ':
++		for (int p = x->parent[node]; p >= 0 && p != root; p = x->parent[p]) {
++			if (matchSteps(r, p, part, k - 1, root)) return true;
++		}
++		return false;
++	case '>': {
++		int p = x->parent[node];
++		return p >= 0 && p != root && matchSteps(r, p, part, k - 1, root);
++	}
++	case '+': {
++		int p = x->prevEl[node];
++		return p >= 0 && matchSteps(r, p, part, k - 1, root);
++	}
++	case '~':
++		for (int p = x->prevEl[node]; p >= 0; p = x->prevEl[p]) {
++			if (matchSteps(r, p, part, k - 1, root)) return true;
++		}
++		return false;
++	}
++	return false;
++}
++
++// html.lua's matchGroup (:not): every part, filters or not, with no root
++bool matchGroupAll(Run &r, int node, const Group &g)
++{
++	for (const Part &part : g.parts) {
++		if (!part.steps.empty() && matchSteps(r, node, part, (int)part.steps.size() - 1, -1)) return true;
++	}
++	return false;
++}
++
++inline bool matchPlain(Run &r, int node, const Group &g, int root)
++{
++	for (const Part &part : g.parts) {
++		if (part.filter == F_NONE && !part.steps.empty() && matchSteps(r, node, part, (int)part.steps.size() - 1, root))
++			return true;
++	}
++	return false;
++}
++
++inline bool filterKeeps(const Part &part, int i)
++{
++	switch (part.filter) {
++	case F_EQ: return (lua_Number)i == part.filterN;
++	case F_LT: return (lua_Number)i < part.filterN;
++	case F_GT: return (lua_Number)i > part.filterN;
++	default: return false;
++	}
++}
++
++// :has(group) on the node: html.lua's selectFirstCompiled(node, group) ~= nil (the walk is the node's subtree)
++bool hasMatch(Run &r, int node, const Group &g)
++{
++	int end = r.x->end[node];
++	for (int i = node + 1; i < end; i++) {
++		if (matchPlain(r, i, g, node)) return true;
++		if (r.s->failed) return false;
++	}
++	for (const Part &part : g.parts) {
++		if (part.filter == F_NONE || part.steps.empty()) continue;
++		int last = (int)part.steps.size() - 1;
++		int count = 0;
++		for (int i = node + 1; i < end; i++) {
++			if (matchSteps(r, i, part, last, node) && filterKeeps(part, ++count)) return true;
++			if (r.s->failed) return false;
++		}
++	}
++	return false;
++}
++
++// --- the selector object
++
++int lua_newselector(lua_State *L)
++{
++	luaL_checktype(L, 1, LUA_TTABLE);
++	luaL_checktype(L, 2, LUA_TTABLE);
++	luaL_checktype(L, 5, LUA_TFUNCTION);
++	lua_settop(L, 5);
++	void *mem = lua_newuserdata(L, sizeof(Selector));
++	Selector *s = new (mem) Selector();
++	s->firstOnly = lua_toboolean(L, 3) != 0;
++	luaL_getmetatable(L, SELECTOR_META);
++	lua_setmetatable(L, 6);
++	lua_createtable(L, 6, 0);
++	lua_pushvalue(L, 1);
++	lua_rawseti(L, 7, E_ROOT);
++	lua_newtable(L);
++	if (lua_istable(L, 4)) {
++		lua_pushvalue(L, 4);
++		lua_setmetatable(L, -2);
++	}
++	lua_rawseti(L, 7, E_RESULTS);
++	lua_pushvalue(L, 5);
++	lua_rawseti(L, 7, E_TEST);
++	lua_newtable(L);
++	lua_pushvalue(L, -1);
++	lua_rawseti(L, 7, E_TESTS); // 8
++	lua_newtable(L);
++	lua_pushvalue(L, -1);
++	lua_rawseti(L, 7, E_STRS); // 9
++	Compiler c{L, s, 9, 8};
++	s->group = c.group(2);
++	lua_settop(L, 7);
++	lua_setfenv(L, 6);
++	return 1;
++}
++
++int finish(lua_State *L, Selector *s, int results)
++{
++	s->done = true;
++	lua_pushboolean(L, 1);
++	if (s->firstOnly) lua_rawgeti(L, results, 1); else lua_pushvalue(L, results);
++	return 2;
++}
++
++// the index of the tree `root` belongs to (pushed), created if needed; nullptr when root isn't a table
++Index *pushIndex(lua_State *L, int root, const Keys &k)
++{
++	if (!lua_istable(L, root)) return nullptr;
++	lua_pushliteral(L, "parent");
++	int parentKey = lua_gettop(L);
++	lua_pushvalue(L, root);
++	int top = lua_gettop(L);
++	for (int guard = 0; guard < 100000; guard++) {
++		lua_pushvalue(L, parentKey);
++		lua_rawget(L, top);
++		if (!lua_istable(L, -1)) {
++			lua_pop(L, 1);
++			break;
++		}
++		lua_replace(L, top);
++	}
++	lua_pushstring(L, INDEX_KEY);
++	lua_rawget(L, top);
++	Index *x = nullptr;
++	if (lua_type(L, -1) == LUA_TUSERDATA && lua_getmetatable(L, -1)) {
++		luaL_getmetatable(L, INDEX_META);
++		if (lua_rawequal(L, -1, -2)) x = (Index *)lua_touserdata(L, -3);
++		lua_pop(L, 2);
++	}
++	if (!x) {
++		lua_pop(L, 1);
++		void *mem = lua_newuserdata(L, sizeof(Index));
++		x = new (mem) Index();
++		luaL_getmetatable(L, INDEX_META);
++		lua_setmetatable(L, -2);
++		lua_createtable(L, 1, 0);
++		lua_newtable(L);
++		lua_rawseti(L, -2, X_NODES);
++		lua_setfenv(L, -2);
++		lua_pushstring(L, INDEX_KEY);
++		lua_pushvalue(L, -2);
++		lua_rawset(L, top);
++	}
++	(void)k;
++	// [parentKey, top, index] -> [index, top]
++	lua_replace(L, parentKey);
++	return x;
++}
++
++int lua_selectorstep(lua_State *L)
++{
++	Selector *s = (Selector *)luaL_checkudata(L, 1, SELECTOR_META);
++	long budget = (long)luaL_optinteger(L, 2, 0x3FFFFFFF);
++	if (budget < 1) budget = 1;
++	if (s->failed) {
++		lua_pushnil(L);
++		lua_pushstring(L, s->err.c_str());
++		return 2;
++	}
++	if (s->noIndex) {
++		lua_pushnil(L);
++		lua_pushnil(L);
++		return 2;
++	}
++	lua_settop(L, 1);
++	lua_checkstack(L, 64);
++	lua_getfenv(L, 1);           // 2
++	int env = 2;
++	lua_rawgeti(L, env, E_ROOT);    // 3
++	lua_rawgeti(L, env, E_RESULTS); // 4
++	lua_rawgeti(L, env, E_TEST);    // 5
++	lua_rawgeti(L, env, E_TESTS);   // 6
++	const int root = 3, results = 4, testFn = 5, testList = 6;
++	if (s->done) return finish(L, s, results);
++	lua_pushliteral(L, "tag");        // 7
++	lua_pushliteral(L, "children");   // 8
++	lua_pushliteral(L, "isDocument"); // 9
++	lua_pushliteral(L, "t");          // 10
++	lua_pushliteral(L, "attrs");      // 11
++	Keys k{7, 8, 9, 10, 11};
++	Index *x = pushIndex(L, root, k); // 12: index, 13: top node
++	if (!x) {
++		s->noIndex = true;
++		lua_pushnil(L);
++		lua_pushnil(L);
++		return 2;
++	}
++	const int idx = 12, topNode = 13;
++	lua_getfenv(L, idx);
++	lua_rawgeti(L, -1, X_NODES);
++	lua_replace(L, -2); // 14: nodes
++	const int nodes = 14;
++	if (!x->complete) {
++		if (!x->started) {
++			// kept in the index's environment: compared by pointer, they must not be collected
++			lua_getfenv(L, idx);
++			lua_pushliteral(L, "#document");
++			x->docTag = lua_tostring(L, -1);
++			lua_rawseti(L, -2, X_NODES + 1);
++			lua_pushliteral(L, "class");
++			x->classKey = lua_tostring(L, -1);
++			lua_rawseti(L, -2, X_NODES + 2);
++			lua_pushliteral(L, "id");
++			x->idKey = lua_tostring(L, -1);
++			lua_rawseti(L, -2, X_NODES + 3);
++			lua_pop(L, 1);
++		}
++		if (!buildIndex(L, x, nodes, topNode, k, budget)) {
++			lua_pushboolean(L, 0);
++			return 1;
++		}
++	}
++	if (!s->started) {
++		s->started = true;
++		auto it = x->pos.find(lua_topointer(L, root));
++		if (it == x->pos.end()) {
++			s->noIndex = true;
++			lua_pushnil(L);
++			lua_pushnil(L);
++			return 2;
++		}
++		s->root = it->second;
++		s->next = s->root + 1;
++		s->phase = 0;
++	}
++	Run r{L, x, s, nodes, testFn, testList};
++	const Group &g = *s->group;
++	const int end = x->end[s->root];
++	while (true) {
++		const Part *fpart = s->phase > 0 ? &g.parts[s->phase - 1] : nullptr;
++		int flast = fpart ? (int)fpart->steps.size() - 1 : 0;
++		while (s->next < end) {
++			int i = s->next++;
++			if (!fpart) {
++				if (matchPlain(r, i, g, s->root)) {
++					lua_rawgeti(L, nodes, i + 1);
++					lua_rawseti(L, results, ++s->resultCount);
++					if (s->firstOnly) return finish(L, s, results);
++				}
++			} else if (flast >= 0 && matchSteps(r, i, *fpart, flast, s->root)) {
++				s->matched.push_back(i);
++			}
++			if (s->failed) {
++				lua_pushnil(L);
++				lua_pushstring(L, s->err.c_str());
++				return 2;
++			}
++			if (--budget <= 0 && s->next < end) {
++				lua_pushboolean(L, 0);
++				return 1;
++			}
++		}
++		if (fpart) {
++			for (size_t m = 0; m < s->matched.size(); m++) {
++				if (filterKeeps(*fpart, (int)m + 1)) {
++					lua_rawgeti(L, nodes, s->matched[m] + 1);
++					lua_rawseti(L, results, ++s->resultCount);
++				}
++			}
++			s->matched.clear();
++		}
++		if (s->firstOnly && s->resultCount > 0) break; // the first result can't change any more
++		size_t next = s->phase + 1;
++		while (next <= g.parts.size() && g.parts[next - 1].filter == F_NONE) next++;
++		if (next > g.parts.size()) break;
++		s->phase = next;
++		s->next = s->root + 1;
++	}
++	return finish(L, s, results);
++}
++
++int lua_selectorgc(lua_State *L)
++{
++	Selector *s = (Selector *)luaL_checkudata(L, 1, SELECTOR_META);
++	s->~Selector();
++	return 0;
++}
++
++// --- SHA-256 (FIPS 180-4), for the extension downloads checked against the repository index
++
++const unsigned int SHA_K[64] = {
++	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
++};
++
++inline unsigned int ror(unsigned int x, int n)
++{
++	return (x >> n) | (x << (32 - n));
++}
++
++void shaBlock(unsigned int H[8], const unsigned char *p)
++{
++	unsigned int w[64];
++	for (int j = 0; j < 16; j++)
++		w[j] = ((unsigned int)p[j * 4] << 24) | ((unsigned int)p[j * 4 + 1] << 16) | ((unsigned int)p[j * 4 + 2] << 8) | p[j * 4 + 3];
++	for (int j = 16; j < 64; j++) {
++		unsigned int s0 = ror(w[j - 15], 7) ^ ror(w[j - 15], 18) ^ (w[j - 15] >> 3);
++		unsigned int s1 = ror(w[j - 2], 17) ^ ror(w[j - 2], 19) ^ (w[j - 2] >> 10);
++		w[j] = w[j - 16] + s0 + w[j - 7] + s1;
++	}
++	unsigned int a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
++	for (int j = 0; j < 64; j++) {
++		unsigned int S1 = ror(e, 6) ^ ror(e, 11) ^ ror(e, 25);
++		unsigned int ch = (e & f) ^ (~e & g);
++		unsigned int t1 = h + S1 + ch + SHA_K[j] + w[j];
++		unsigned int S0 = ror(a, 2) ^ ror(a, 13) ^ ror(a, 22);
++		unsigned int maj = (a & b) ^ (a & c) ^ (b & c);
++		unsigned int t2 = S0 + maj;
++		h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
++	}
++	H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
++}
++
++// HashNative.sha256(bytes) -> lowercase hex digest
++int lua_sha256(lua_State *L)
++{
++	size_t n = 0;
++	const unsigned char *s = (const unsigned char *)luaL_checklstring(L, 1, &n);
++	unsigned int H[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
++	size_t full = n / 64 * 64;
++	for (size_t i = 0; i < full; i += 64) shaBlock(H, s + i);
++	unsigned char tail[128];
++	size_t rest = n - full;
++	memcpy(tail, s + full, rest);
++	tail[rest] = 0x80;
++	size_t tn = rest + 9 <= 64 ? 64 : 128;
++	memset(tail + rest + 1, 0, tn - rest - 1);
++	unsigned long long bits = (unsigned long long)n * 8;
++	for (int i = 0; i < 8; i++) tail[tn - 1 - i] = (unsigned char)(bits >> (i * 8));
++	for (size_t i = 0; i < tn; i += 64) shaBlock(H, tail + i);
++	static const char *hex = "0123456789abcdef";
++	char out[64];
++	for (int i = 0; i < 8; i++)
++		for (int j = 0; j < 8; j++) out[i * 8 + j] = hex[(H[i] >> (28 - j * 4)) & 15];
++	lua_pushlstring(L, out, 64);
++	return 1;
++}
++
++} // namespace
++
++void luaSelect_init(lua_State *L)
++{
++	luaL_newmetatable(L, SELECTOR_META);
++	lua_pushcfunction(L, lua_selectorgc);
++	lua_setfield(L, -2, "__gc");
++	lua_newtable(L);
++	lua_pushcfunction(L, lua_selectorstep);
++	lua_setfield(L, -2, "step");
++	lua_setfield(L, -2, "__index");
++	lua_pop(L, 1);
++	luaL_newmetatable(L, INDEX_META);
++	lua_pushcfunction(L, lua_indexgc);
++	lua_setfield(L, -2, "__gc");
++	lua_pop(L, 1);
++	// HtmlNative.selector next to the parser (luaHtml_init runs first)
++	lua_getglobal(L, "HtmlNative");
++	if (lua_istable(L, -1)) {
++		lua_pushcfunction(L, lua_newselector);
++		lua_setfield(L, -2, "selector");
++	}
++	lua_pop(L, 1);
++	lua_newtable(L);
++	lua_pushcfunction(L, lua_sha256);
++	lua_setfield(L, -2, "sha256");
++	lua_setglobal(L, "HashNative");
++}
+diff --git a/source/luaSystem.cpp b/source/luaSystem.cpp
+index 95cf902..5e321b5 100644
+--- a/source/luaSystem.cpp
++++ b/source/luaSystem.cpp
+@@ -63,8 +63,8 @@ bool messageStarted = false;
+ static char messageText[512];
+ 
+ static Zip* asyncHandle = NULL;
+-static char asyncDest[256];
+-static char asyncName[256];
++static char asyncDest[1024];
++static char asyncName[1024];
+ static char asyncPass[64];
+ static volatile uint8_t asyncMode = EXTRACT_END;
+ volatile int asyncResult = 1;
+@@ -287,8 +287,8 @@ static int lua_movefileasync(lua_State *L){
+ 	const char* src = luaL_checkstring(L, 1);
+ 	const char* dst = luaL_checkstring(L, 2);
+ 	int flags = (argc>=3) ? luaL_checkinteger(L, 3) : 0;
+-	sprintf(asyncName, src);
+-	sprintf(asyncDest, dst);
++	snprintf(asyncName, sizeof(asyncName), "%s", src);
++	snprintf(asyncDest, sizeof(asyncDest), "%s", dst);
+ 	asyncMode = flags;
+ 	movePath(src, dst, flags);
+ 	async_task_num++;
+@@ -873,12 +873,14 @@ static int lua_ZipExtractAsync(lua_State *L) {
+ 	const char* Password = (argc == 3) ? luaL_checkstring(L, 3) : NULL;
+ 	sceIoMkdir(DirTe, 0777);
+ 	asyncHandle = ZipOpen(FileToExtract);
+-	#ifndef SKIP_ERROR_HANDLING
+-	if (asyncHandle == NULL) luaL_error(L, "error opening ZIP file.");
+-	#endif
++	// a missing or broken zip ends the task as failed (the release build skipped this check and extracted from NULL)
++	if (asyncHandle == NULL) {
++		asyncResult = -1;
++		return 0;
++	}
+ 	asyncMode = FULL_EXTRACT;
+-	sprintf(asyncDest, DirTe);
+-	if (Password != NULL) sprintf(asyncPass, Password);
++	snprintf(asyncDest, sizeof(asyncDest), "%s", DirTe);
++	if (Password != NULL) snprintf(asyncPass, sizeof(asyncPass), "%s", Password);
+ 	else asyncPass[0] = 0;
+ 	async_task_num++;
+ 	SceUID thd = sceKernelCreateThread("Zip Extract Thread", &zipThread, 0x10000100, 0x100000, 0, 0, NULL);
+@@ -929,13 +931,15 @@ static int lua_getfilefromzipasync(lua_State *L){
+ 	const char* Dest = luaL_checkstring(L, 3);
+ 	const char* Password = (argc == 4) ? luaL_checkstring(L, 4) : NULL;
+ 	asyncHandle = ZipOpen(FileToExtract);
+-	#ifndef SKIP_ERROR_HANDLING
+-	if (asyncHandle == NULL) luaL_error(L, "error opening ZIP file.");
+-	#endif
++	// a missing or broken zip ends the task as failed (the release build skipped this check and extracted from NULL)
++	if (asyncHandle == NULL) {
++		asyncResult = -1;
++		return 0;
++	}
+ 	asyncMode = FILE_EXTRACT;
+-	sprintf(asyncDest, Dest);
+-	sprintf(asyncName, FileToExtract2);
+-	if (Password != NULL) sprintf(asyncPass, Password);
++	snprintf(asyncDest, sizeof(asyncDest), "%s", Dest);
++	snprintf(asyncName, sizeof(asyncName), "%s", FileToExtract2);
++	if (Password != NULL) snprintf(asyncPass, sizeof(asyncPass), "%s", Password);
+ 	else asyncPass[0] = 0;
+ 	async_task_num++;
+ 	SceUID thd = sceKernelCreateThread("Zip Extract Thread", &zipThread, 0x10000100, 0x100000, 0, 0, NULL);
+@@ -1096,7 +1100,7 @@ static int lua_setmsg(lua_State *L){
+ 	#ifndef SKIP_ERROR_HANDLING
+ 	if (buttons > 4 || buttons < 0) return luaL_error(L, "invalid buttons type argument.");
+ 	#endif
+-	sprintf(messageText, text);
++	snprintf(messageText, sizeof(messageText), "%s", text);
+ 	SceMsgDialogParam param;
+ 	sceMsgDialogParamInit(&param);
+ 	if (progressbar){
+@@ -1296,12 +1300,31 @@ static int lua_getpicformat(lua_State *L){
+ 	} else if (format == PIC_FORMAT_GIF) {
+ 		lua_pushstring(L, "gif");
+ 		return 1;
++	} else if (format == PIC_FORMAT_WEBP) {
++		lua_pushstring(L, "webp");
++		return 1;
++	} else if (format == PIC_FORMAT_AVIF) {
++		lua_pushstring(L, "avif");
++		return 1;
+ 	} else {
+ 		return 0;
+ 	}
+ }
+ 
+ //Register our System Functions
++extern "C" int otakio_convert_image(const char *src, const char *dst, int to, int quality);
++
++// Otakio: System.convertImage(src, dst, "jpg"|"png"|"webp"[, quality]) -> boolean (JPEG/PNG/WebP in, full resolution)
++static int lua_convertimage(lua_State *L){
++	const char *src = luaL_checkstring(L, 1);
++	const char *dst = luaL_checkstring(L, 2);
++	const char *fmt = luaL_optstring(L, 3, "jpg");
++	int quality = luaL_optinteger(L, 4, 92);
++	int to = strcmp(fmt, "png") == 0 ? 1 : strcmp(fmt, "webp") == 0 ? 2 : 0;
++	lua_pushboolean(L, otakio_convert_image(src, dst, to, quality));
++	return 1;
++}
++
+ static const luaL_Reg System_functions[] = {
+   {"statFile",                  lua_statfile},
+   {"statOpenedFile",            lua_statfilehandle},
+@@ -1358,6 +1381,7 @@ static const luaL_Reg System_functions[] = {
+   {"extractFromZip",            lua_getfilefromzip},
+   {"extractFromZipAsync",       lua_getfilefromzipasync},
+   {"takeScreenshot",            lua_screenshot},
++  {"convertImage",              lua_convertimage},
+   {"executeUri",                lua_executeuri},
+   {"reboot",                    lua_reboot},  
+   {"isSafeMode",                lua_issafe},
+diff --git a/source/main.cpp b/source/main.cpp
+index 9a10a62..c067cd1 100644
+--- a/source/main.cpp
++++ b/source/main.cpp
+@@ -69,7 +69,9 @@ int main()
+ 	unsigned short int vita_port = 0;
+ 
+ 	// Initializing graphics device
+-	vita2d_init_advanced(0x1000000);
++	// per-frame vertex/uniform pool (main RAM, reset every frame): 4 MB is four times vita2d's default and far above
++	// what a frame of Otakio uses; 16 MB kept 12 MB of RAM idle
++	vita2d_init_advanced(0x400000);
+ 	vita2d_set_clear_color(RGBA8(0x00, 0x00, 0x00, 0xFF));
+ 	vita2d_set_vblank_wait(0);
+ 	clr_color = 0xFF000000;

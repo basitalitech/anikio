@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lua-and-vpk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install LuaJIT and Python dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y luajit
+          pip install pillow
+      - name: Lua syntax check
+        run: python3 tools/check_syntax.py
+      - name: Sandbox enforcement test
+        run: python3 tools/tests/test_system_sandbox.py
+      - name: Anime core Lua tests (HLS, subtitles, extractors, player, pipeline)
+        run: python3 tools/run_lua.py tools/tests/test_hls.lua tools/tests/test_subtitles.lua tools/tests/test_extractors.lua tools/tests/test_player.lua tools/tests/test_anime_pipeline.lua
+      - name: Build Anikio VPK
+        run: python3 tools/build_vpk.py --name Anikio-CI.vpk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Anikio-CI-VPK
+          path: build/Anikio-CI.vpk
