@@ -50,7 +50,11 @@ Settings = {
 	ExtLangGroups = 2, -- version of the source language groups (2: ko, id, vi, th, tr, pl split from "other")
 	ShowFPS = false,
 	UIFontSize = "Normal",
-	ReaderLook = {} -- page colors: readersheet.lua (ReaderLook.get completes it)
+	ReaderLook = {}, -- page colors: readersheet.lua (ReaderLook.get completes it)
+	-- Anikio player defaults
+	MaxVideoHeight = 720,
+	SkipIntroSeconds = 85,
+	AutoPlayNext = true
 }
 
 NSFWLock = System.doesFileExist("ux0:data/anikio/.lock")

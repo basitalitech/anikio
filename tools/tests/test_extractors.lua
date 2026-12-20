@@ -42,4 +42,24 @@ eq(#res, 1, "registered extractor matched")
 eq(res[1].format, "hls", "format detected as hls")
 eq(res[1].headers.Referer, "https://mockhost.tv/e/abc123", "Referer preserved")
 
+-- 6. Generic packed JWPlayer HTML extraction + VTT subtitles
+local embedHtml = [[
+<script>
+eval(function(p,a,c,k,e,d){return p}('0.1({2:[{3:"4://5.6.7/8/9.a"}],b:[{3:"4://5.6.7/8/c.d",e:"f"}]});',16,16,'jwplayer|setup|sources|file|https|cdn|filemoon|sx|hls|master|m3u8|tracks|en|vtt|label|English'.split('|'),0,{}))
+</script>
+]]
+local extracted = Extractors.extractFromHtml(embedHtml, "https://filemoon.sx/e/xyz", {server = "Filemoon"})
+eq(#extracted, 1, "1 HLS extracted from packed JWPlayer")
+eq(extracted[1].url, "https://cdn.filemoon.sx/hls/master.m3u8", "unpacked HLS URL matches")
+eq(extracted[1].headers.Referer, "https://filemoon.sx/e/xyz", "embed Referer attached")
+eq(extracted[1].headers.Origin, "https://filemoon.sx", "Origin header attached")
+eq(#extracted[1].subtitles, 1, "VTT subtitle extracted")
+eq(extracted[1].subtitles[1].label, "English", "subtitle label preserved")
+
+-- 7. StreamTape split robotlink extraction
+local stHtml = [[<script>document.getElementById('robotlink').innerHTML = '//streamtape.com/get_video?id=' + 'xxxabc123&expires=999'.substring(3);</script>]]
+local stRes = Extractors.parseStreamTapeHtml(stHtml, "https://streamtape.com/e/abc123")
+eq(#stRes, 1, "StreamTape URL extracted")
+eq(stRes[1].url, "https://streamtape.com/get_video?id=abc123&expires=999&stream=1", "StreamTape substring applied")
+
 print("test_extractors.lua: ALL PASSED")

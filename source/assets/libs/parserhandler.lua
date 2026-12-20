@@ -511,8 +511,9 @@ function ParserManager.getEpisodeStreams(episode, Table, insert)
 					resolved[#resolved + 1] = item
 				end
 			end
-			local sorted = Extractors.sortStreams(resolved, Config.MAX_VIDEO_HEIGHT or 720)
-			-- Expand HLS master playlists into explicit Vita-safe variants (<= 720p H.264) when Http is available
+			local maxH = (Settings and Settings.MaxVideoHeight) or (Config and Config.MAX_VIDEO_HEIGHT) or 720
+			local sorted = Extractors.sortStreams(resolved, maxH)
+			-- Expand HLS master playlists into explicit Vita-safe variants (<= maxH H.264) when Http is available
 			local finalList = {}
 			for _, s in ipairs(sorted) do
 				local expanded = false
@@ -520,30 +521,45 @@ function ParserManager.getEpisodeStreams(episode, Table, insert)
 					local okBody, body = pcall(Http.get, s.url, s.headers)
 					if okBody and type(body) == "string" and HLS.isMaster(body) then
 						local master = HLS.parseMaster(body, s.url)
-						if #master.variants > 0 then
-							for _, v in ipairs(master.variants) do
-								if v.vitaSafe ~= false then
-									finalList[#finalList + 1] = {
-										url = v.url,
-										quality = v.name or (v.height > 0 and (v.height .. "p") or s.quality),
-										height = v.height,
-										format = "hls",
-										server = s.server,
-										subOrDub = s.subOrDub,
-										headers = s.headers,
-										subtitles = s.subtitles
-									}
+						local safeUnderCap, safeAny = {}, {}
+						for _, v in ipairs(master.variants) do
+							if v.vitaSafe ~= false then
+								local entry = {
+									url = v.url,
+									quality = v.name or (v.height > 0 and (v.height .. "p") or s.quality),
+									height = v.height,
+									format = "hls",
+									server = s.server,
+									subOrDub = s.subOrDub,
+									headers = s.headers,
+									subtitles = s.subtitles
+								}
+								safeAny[#safeAny + 1] = entry
+								if (v.height or 0) <= maxH then
+									safeUnderCap[#safeUnderCap + 1] = entry
 								end
 							end
-							expanded = (#finalList > 0)
 						end
+						-- Drop >720p variants when at least one <=720p variant exists (avoids Vita CDRAM black screen)
+						local chosen = #safeUnderCap > 0 and safeUnderCap or safeAny
+						for _, entry in ipairs(chosen) do
+							finalList[#finalList + 1] = entry
+						end
+						expanded = (#chosen > 0)
 					end
 				end
 				if not expanded then
 					finalList[#finalList + 1] = s
 				end
 			end
-			finalList = Extractors.sortStreams(finalList, Config.MAX_VIDEO_HEIGHT or 720)
+			-- Filter out >maxH direct streams too if <=maxH alternatives exist
+			local capped = {}
+			for _, s in ipairs(finalList) do
+				if (s.height or 0) == 0 or s.height <= maxH then
+					capped[#capped + 1] = s
+				end
+			end
+			finalList = Extractors.sortStreams(#capped > 0 and capped or finalList, maxH)
 			for i = 1, #finalList do
 				Table[i] = finalList[i]
 			end

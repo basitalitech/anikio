@@ -293,4 +293,204 @@ function Extractors.extract(embedUrl, opts)
 	return {}
 end
 
+-------------------------------------------------------------------------------
+-- Generic Embed HTML/JS Stream Extractor & Built-in Host Extractors
+-------------------------------------------------------------------------------
+
+---Returns "scheme://host" from a full URL.
+function Extractors.originOf(url)
+	if type(url) ~= "string" then
+		return ""
+	end
+	return url:match("^(https?://[^/%?#]+)") or ""
+end
+
+local function mergeHeaders(base, extra)
+	local h = {}
+	if type(base) == "table" then
+		for k, v in pairs(base) do h[k] = v end
+	end
+	if type(extra) == "table" then
+		for k, v in pairs(extra) do h[k] = v end
+	end
+	return h
+end
+
+---Finds .vtt / .srt subtitle track entries in embed HTML or unpacked JS.
+function Extractors.extractSubtitlesFromHtml(html, baseUrl)
+	local subs, seen = {}, {}
+	if type(html) ~= "string" then
+		return subs
+	end
+	local function addSub(url, label)
+		url = url:gsub("\\/", "/")
+		if HLS and HLS.resolveUrl and baseUrl then
+			url = HLS.resolveUrl(baseUrl, url)
+		end
+		if url ~= "" and not seen[url] then
+			seen[url] = true
+			subs[#subs + 1] = {
+				url = url,
+				label = (label and label ~= "") and label or "Subtitles",
+				format = url:lower():find("%.srt") and "srt" or "vtt"
+			}
+		end
+	end
+	-- JSON/JS track objects: {file:"...vtt", label:"English"}
+	for file, label in html:gmatch('file["\']?%s*:%s*["\']([^"\']+%.vtt[^"\']*)["\'][^}]*label["\']?%s*:%s*["\']([^"\']*)["\']') do
+		addSub(file, label)
+	end
+	for file in html:gmatch('["\'](https?:\\/\\/[^"\']+%.vtt[^"\']*)["\']') do
+		addSub(file)
+	end
+	for file in html:gmatch('["\'](https?://[^"\']+%.vtt[^"\']*)["\']') do
+		addSub(file)
+	end
+	for file in html:gmatch('["\'](https?://[^"\']+%.srt[^"\']*)["\']') do
+		addSub(file)
+	end
+	return subs
+end
+
+---Extracts direct HLS (.m3u8) and MP4 URLs from embed page HTML / packed JS.
+function Extractors.extractFromHtml(html, baseUrl, opts)
+	opts = opts or {}
+	if type(html) ~= "string" or html == "" then
+		return {}
+	end
+	-- Collect raw HTML plus every unpacked Dean Edwards P.A.C.K.E.R. block
+	local corpus = {html}
+	local searchPos = 1
+	while true do
+		local s = html:find("eval(function(p,a,c,k,e,", searchPos, true)
+		if not s then break end
+		local unpacked = Extractors.unpackPacker(html:sub(s))
+		if unpacked and unpacked ~= "" then
+			corpus[#corpus + 1] = unpacked
+		end
+		searchPos = s + 24
+	end
+	local combined = table.concat(corpus, "\n")
+	local subs = Extractors.extractSubtitlesFromHtml(combined, baseUrl)
+
+	local origin = Extractors.originOf(baseUrl)
+	local headers = mergeHeaders({
+		["Referer"] = baseUrl or (origin ~= "" and (origin .. "/") or nil),
+		["Origin"] = origin ~= "" and origin or nil
+	}, opts.headers)
+
+	local results, seen = {}, {}
+	local function addUrl(rawUrl, fmt)
+		local u = rawUrl:gsub("\\/", "/")
+		if u:sub(1, 2) == "//" then
+			u = "https:" .. u
+		end
+		if u:match("^https?://") and not seen[u] then
+			seen[u] = true
+			results[#results + 1] = {
+				url = u,
+				format = fmt,
+				quality = opts.quality or "Auto",
+				server = opts.server or "Embed",
+				subOrDub = opts.subOrDub or "sub",
+				headers = headers,
+				subtitles = subs
+			}
+		end
+	end
+
+	-- 1. HLS playlists (.m3u8)
+	for u in combined:gmatch('["\'](https?://[^"\'%s<>]+%.m3u8[^"\'%s<>]*)["\']') do
+		addUrl(u, "hls")
+	end
+	for u in combined:gmatch('["\'](https?:\\/\\/[^"\'%s<>]+%.m3u8[^"\'%s<>]*)["\']') do
+		addUrl(u, "hls")
+	end
+	-- 2. Direct MP4 URLs
+	for u in combined:gmatch('["\'](https?://[^"\'%s<>]+%.mp4[^"\'%s<>]*)["\']') do
+		addUrl(u, "mp4")
+	end
+	for u in combined:gmatch('["\'](https?:\\/\\/[^"\'%s<>]+%.mp4[^"\'%s<>]*)["\']') do
+		addUrl(u, "mp4")
+	end
+
+	return Extractors.sortStreams(results, opts.maxHeight)
+end
+
+---Parses StreamTape's split robotlink expression from embed HTML.
+function Extractors.parseStreamTapeHtml(html, baseUrl, opts)
+	opts = opts or {}
+	if type(html) ~= "string" then
+		return {}
+	end
+	local partA, partB = html:match("getElementById%(['\"]robotlink['\"]%)%.innerHTML%s*=%s*['\"]([^'\"]+)['\"]%s*%+%s*['\"]([^'\"]+)['\"]")
+	if not partA then
+		partA, partB = html:match("getElementById%(['\"]ideoooolink['\"]%)%.innerHTML%s*=%s*['\"]([^'\"]+)['\"]%s*%+%s*['\"]([^'\"]+)['\"]")
+	end
+	if not partA or not partB then
+		return {}
+	end
+	-- StreamTape strips leading chars via .substring(N) on the second fragment when present
+	local cut = tonumber(html:match("robotlink['\"]%)%.innerHTML.-%.substring%((%d+)%)") or "")
+	if cut and cut > 0 and cut < #partB then
+		partB = partB:sub(cut + 1)
+	end
+	local url = partA .. partB
+	if url:sub(1, 2) == "//" then
+		url = "https:" .. url
+	elseif url:sub(1, 1) == "/" then
+		url = "https:/" .. url
+	end
+	return Extractors.sortStreams({{
+		url = url .. "&stream=1",
+		format = "mp4",
+		quality = "Auto",
+		server = opts.server or "StreamTape",
+		subOrDub = opts.subOrDub or "sub",
+		headers = mergeHeaders({["Referer"] = baseUrl or "https://streamtape.com/"}, opts.headers)
+	}}, opts.maxHeight)
+end
+
+-- Built-in shared video host extractors (used automatically when extensions return {embed = "..."})
+local PACKED_HOSTS = {
+	"filemoon", "streamwish", "strwish", "wishembed", "vidhide", "luluvdo", "filelions", "swdyu", "sfastwish", "awish"
+}
+
+Extractors.register("jwpacked", function(url)
+	local low = url:lower()
+	for _, h in ipairs(PACKED_HOSTS) do
+		if low:find(h, 1, true) then
+			return true
+		end
+	end
+	return false
+end, function(url, opts)
+	if not (Http and Http.get) then return {} end
+	local html = Http.get(url, opts.headers or {Referer = Extractors.originOf(url) .. "/"})
+	return Extractors.extractFromHtml(html, url, opts)
+end)
+
+Extractors.register("mp4upload", function(url)
+	return url:lower():find("mp4upload%.com") ~= nil
+end, function(url, opts)
+	if not (Http and Http.get) then return {} end
+	local hdrs = mergeHeaders({Referer = "https://www.mp4upload.com/"}, opts.headers)
+	local html = Http.get(url, hdrs)
+	return Extractors.extractFromHtml(html, url, {
+		server = opts.server or "Mp4Upload",
+		subOrDub = opts.subOrDub,
+		headers = hdrs,
+		maxHeight = opts.maxHeight
+	})
+end)
+
+Extractors.register("streamtape", function(url)
+	local low = url:lower()
+	return low:find("streamtape%.") ~= nil or low:find("streamta%.pe") ~= nil
+end, function(url, opts)
+	if not (Http and Http.get) then return {} end
+	local html = Http.get(url, opts.headers or {Referer = url})
+	return Extractors.parseStreamTapeHtml(html, url, opts)
+end)
+
 return Extractors

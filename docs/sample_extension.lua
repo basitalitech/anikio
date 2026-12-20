@@ -55,10 +55,10 @@ local CATALOG = {
 				DurationMs = 888000,
 				Streams = {
 					{
-						url = "https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8",
+						url = "https://cdn.bitmovin.com/content/assets/sintel/hls/playlist.m3u8",
 						quality = "720p",
 						format = "hls",
-						server = "Akamai HLS",
+						server = "Bitmovin HLS",
 						subOrDub = "sub",
 						headers = {}
 					}

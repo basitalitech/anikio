@@ -303,8 +303,8 @@ function VideoPlayer.input(oldPad, pad, oldTouch, touch)
 	elseif pressed(SCE_CTRL_RIGHT) then
 		seekBy((Config.SEEK_STEP_SECONDS or 10) * 1000)
 	elseif pressed(SCE_CTRL_SQUARE) then
-		-- Skip Intro (+85s default)
-		seekBy((Config.SKIP_INTRO_SECONDS or 85) * 1000)
+		-- Skip Intro (+85s default, configurable via Settings.SkipIntroSeconds)
+		seekBy(((Settings and Settings.SkipIntroSeconds) or Config.SKIP_INTRO_SECONDS or 85) * 1000)
 	elseif pressed(SCE_CTRL_LTRIGGER) then
 		stepEpisode(-1)
 	elseif pressed(SCE_CTRL_RTRIGGER) then
@@ -382,8 +382,8 @@ function VideoPlayer.update()
 		osdVisible = false
 	end
 
-	-- Auto-play next episode countdown on EOF
-	if status == STATE.ENDED and epIndex < #episodes then
+	-- Auto-play next episode countdown on EOF (respects Settings.AutoPlayNext)
+	if status == STATE.ENDED and epIndex < #episodes and (not Settings or Settings.AutoPlayNext ~= false) then
 		if autoNextRemaining == 0 then
 			autoNextRemaining = 5
 			if autoNextTimer then

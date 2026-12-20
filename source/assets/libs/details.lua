@@ -558,12 +558,26 @@ function Details.draw()
 			if y + 80 > 95 + chaptersMaxHeightOffset then
 				local i = Settings.ChapterSorting ~= "N->1" and n or listCount - n + 1
 				local bookmark = Cache.getBookmark(chaptersList[i])
-				local chapterName = UI.ellipsize(BONT16, chaptersList[i].Name or ("Chapter " .. i), 540)
+				local epProg = Cache.getEpisodeProgress and Cache.getEpisodeProgress(chaptersList[i]) or nil
+				local chapterName = UI.ellipsize(BONT16, chaptersList[i].Name or ("Episode " .. i), 540)
 				local date = chaptersList[i].Date
-				if bookmark ~= nil and bookmark ~= true then
+				local function fmtEpTime(ms)
+					local sec = math.max(0, math.floor((ms or 0) / 1000))
+					return string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
+				end
+				if epProg and not epProg.watched and (epProg.posMs or 0) > 0 then
+					Font.print(BONT16, 290, y + 14, chapterName, textColor)
+					local progLabel = fmtEpTime(epProg.posMs) .. ((epProg.durMs or 0) > 0 and (" / " .. fmtEpTime(epProg.durMs)) or "")
+					Font.print(FONT16, 290, y + 44, progLabel .. (date and ("  ·  " .. date) or ""), accentColor)
+					if (epProg.durMs or 0) > 0 then
+						local frac = math.max(0, math.min(1, epProg.posMs / epProg.durMs))
+						Graphics.fillRect(290, 810, y + 68, y + 71, Color.new(60, 66, 86, math.floor(220 * fade)))
+						Graphics.fillRect(290, 290 + math.floor(520 * frac), y + 68, y + 71, accentColor)
+					end
+				elseif bookmark ~= nil and bookmark ~= true then
 					Font.print(BONT16, 290, y + 14, chapterName, textColor)
 					Font.print(FONT16, 290, y + 44, Language[Settings.Language].DETAILS.PAGE .. bookmark .. (date and ("  ·  " .. date) or ""), accentColor)
-				elseif bookmark == true then
+				elseif bookmark == true or (epProg and epProg.watched) then
 					Font.print(BONT16, 290, y + 14, chapterName, secondTextColor)
 					Font.print(FONT16, 290, y + 44, Language[Settings.Language].DETAILS.DONE .. (date and ("  ·  " .. date) or ""), secondTextColor)
 				else
