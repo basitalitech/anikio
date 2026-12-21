@@ -1,6 +1,6 @@
-"""Builds Otakio.vpk from source/ (a VPK is a zip with eboot.bin + sce_sys at the root).
+"""Builds Anikio.vpk from source/ (a VPK is a zip with eboot.bin + sce_sys at the root).
 
-Usage: python tools/build_vpk.py [--skip-checks] [--eboot path/to/eboot.bin] [--name Otakio.vpk] [--with-catalog]
+Usage: python tools/build_vpk.py [--skip-checks] [--eboot path/to/eboot.bin] [--name Anikio.vpk] [--with-catalog]
   * release builds carry no extensions: sources come from an extension repository the user adds in the app
   * --with-catalog bundles source/repo/ (the local extension catalog) for offline/test builds
   * writes param.sfo with tools/mksfo.py from VERSION_NAME / TITLE_ID in source/assets/libs/config.lua
@@ -42,7 +42,7 @@ def make_sfo():
 
 
 def make_updater(version):
-    """Otakio Updater (source/updater/): the helper title that installs updates while Otakio is closed.
+    """Anikio Updater (source/updater/): the helper title that installs updates while Anikio is closed.
     Only index.lua is hand-written; its sce_sys is generated here from the app's own."""
     text = open(CONFIG, encoding="utf-8").read()
     updater_id = re.search(r'UPDATER_TITLE_ID\s*=\s*"([^"]+)"', text).group(1)

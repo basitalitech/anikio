@@ -6,15 +6,12 @@ loadlib("image")
 local logo = Image:new(Graphics.loadImage("app0:assets/images/logo.png"))
 
 Graphics.initBlend()
-Screen.clear(Color.new(16, 17, 26))
+Screen.clear(Color.new(12, 14, 24))
 if logo then
 	Graphics.drawImage(480 - 666 / 2, 272 - 172 / 2, logo.e)
 end
 Graphics.termBlend()
 
-local doesDirExist = System.doesDirExist
-local listDirectory = System.listDirectory
-local createDirectory = System.createDirectory
 loadlib("utils")
 loadlib("sha256")
 loadlib("fs")
@@ -23,8 +20,6 @@ loadlib("json")
 loadlib("html")
 loadlib("globals")
 loadlib("ui")
-loadlib("customsettings")
-loadlib("customcovers")
 loadlib("catalogmodes")
 loadlib("conmessage")
 loadlib("selector")
@@ -40,8 +35,6 @@ loadlib("database")
 loadlib("parser")
 loadlib("sourceprefs")
 loadlib("engines")
-loadlib("engines_extra")
-loadlib("engines_intl")
 loadlib("extensions")
 loadlib("diag")
 loadlib("sourcestatus")
@@ -52,8 +45,6 @@ loadlib("setup")
 loadlib("catalogs")
 loadlib("screens")
 loadlib("backup")
-loadlib("readersheet")
-loadlib("extra")
 loadlib("details")
 loadlib("menu")
 loadlib("panel")
@@ -62,13 +53,13 @@ loadlib("debug")
 loadlib("dlhistory")
 loadlib("chsaver")
 loadlib("cache")
-loadlib("reader")
 loadlib("import")
 loadlib("hls")
 loadlib("subtitles")
 loadlib("extractors")
 loadlib("epsaver")
 loadlib("servers")
+loadlib("trackers")
 loadlib("playersheet")
 loadlib("player")
 loadlib("remoteconfig")
@@ -89,26 +80,13 @@ System = {
 	extractFromZipAsync = System.extractFromZipAsync
 }
 
--- Extensions (Otakio repository format) + Self-Hosted Media Servers + legacy NOBORU parsers folder
+-- Extensions (Anikio repository format) + Self-Hosted Media Servers + Watch-Progress Trackers
 Extensions.loadInstalled()
 if Servers and Servers.load then
 	pcall(Servers.load)
 end
-
-local legacyPath = "ux0:data/anikio/parsers/"
-if doesDirExist(legacyPath) then
-	local files = listDirectory(legacyPath) or {}
-	for i = 1, #files do
-		local file = files[i]
-		if not file.directory and file.name:find("%.lua$") then
-			local suc, err = pcall(RunSandboxed, legacyPath .. file.name)
-			if not suc then
-				Console.error("Can't load " .. legacyPath .. file.name .. ":" .. err)
-			end
-		end
-	end
-else
-	createDirectory("ux0:data/anikio/parsers")
+if Trackers and Trackers.load then
+	pcall(Trackers.load)
 end
 
 -- remote settings kept from last time (remote.json in the app's repository), before any network: see remoteconfig.lua
@@ -210,8 +188,8 @@ local function preloadData()
 		if Settings.Language == "Japanese" or Settings.Language == "ChineseSimplified" or Settings.Language == "ChineseTraditional" or (Settings.Language == "Default" and GetSystemLanguageName and GetSystemLanguageName():find("^[JC]")) then
 			loadFontString = loadFontString .. '\nあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん' ..
 				'\nアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲンー' ..
-				'\n书架浏览设置下载历史导入搜索書櫃瀏覽設定下載紀錄匯入搜尋章节章節話漫画漫畫最新热门熱門全部更新扩展擴充功能' ..
-				'\n設定履歴検索拡張機能読む続きライブラリ、。「」（）！？：'
+				'\n书架浏览设置下载历史导入搜索書櫃瀏覽設定下載紀錄匯入搜尋集話动画動畫播放画质畫質字幕最新热门熱門全部更新扩展擴充功能' ..
+				'\n設定履歴検索拡張機能再生続きライブラリ、。「」（）！？：'
 		end
 		for langName, _ in pairs(Language) do
 			loadFontString = loadFontString .. (LanguageNames and LanguageNames[langName] and LanguageNames[langName][langName] or "")
@@ -222,7 +200,7 @@ local function preloadData()
 		local LS = active ~= "English" and Language[active]
 		if type(LS) == "table" then
 			local words = {}
-			for _, group in ipairs({rawget(LS, "APP"), rawget(LS.OTAKIO or {}, "NAV"), rawget(LS, "SETTINGS"), rawget(LS, "SETTINGS_DESCRIPTION")}) do
+			for _, group in ipairs({rawget(LS, "APP"), rawget(LS.ANIKIO or LS.OTAKIO or {}, "NAV"), rawget(LS, "SETTINGS"), rawget(LS, "SETTINGS_DESCRIPTION")}) do
 				if type(group) == "table" then
 					for _, v in pairs(group) do
 						if type(v) == "string" then
@@ -274,15 +252,9 @@ local function preloadData()
 	if not suc then
 		Console.error(err)
 	end
-	stage("saved chapters")
-	coroutine.yield("Checking saved chapters")
+	stage("saved episodes")
+	coroutine.yield("Checking saved episodes")
 	suc, err = pcall(ChapterSaver.load)
-	if not suc then
-		Console.error(err)
-	end
-	stage("covers")
-	coroutine.yield("Loading custom covers")
-	suc, err = pcall(CustomCovers.load)
 	if not suc then
 		Console.error(err)
 	end
@@ -300,11 +272,15 @@ local function preloadData()
 	end
 	stage("done")
 	pcall(ExtLog, "startup: " .. table.concat(stageTimes, ", "))
-	-- new Otakio release on GitHub? asks to install it (unless turned off in Settings > About)
+	-- new Anikio release on GitHub? asks to install it (unless turned off in Settings > About)
 	AppUpdate.startup()
 	-- and the current remote settings, in the background
 	Extensions.addJob("remote config", RemoteConfig.fetch)
-	-- a copy of the library every few days, as set in Settings > Data (backups/otakio_auto_*, the last 3 kept)
+	-- flush any offline-queued AniList / MAL watch-progress syncs
+	if Trackers and Trackers.flushPending then
+		pcall(Trackers.flushPending)
+	end
+	-- a copy of the library every few days, as set in Settings > Data (backups/anikio_auto_*, the last 3 kept)
 	pcall(Backup.periodic)
 	Migrations.notify()
 end
@@ -313,7 +289,6 @@ Screen.flip()
 Screen.waitVblankStart()
 
 MENU = 0
-READER = 1
 PLAYER = 2
 AppMode = MENU
 
@@ -324,7 +299,7 @@ local LoadingTimer = Timer.new()
 local f = coroutine.create(preloadData)
 while coroutine.status(f) ~= "dead" do
 	Graphics.initBlend()
-	Screen.clear(Color.new(16, 17, 26))
+	Screen.clear(Color.new(12, 14, 24))
 	local _, text, prog
 	Timer.reset(LoadingTimer)
 	repeat
@@ -334,11 +309,11 @@ while coroutine.status(f) ~= "dead" do
 		Console.error(text)
 	end
 	if text then
-		Font.print(FONT16, 960 / 2 - Font.getTextWidth(FONT16, text) / 2, 272 + 172 / 2 + 10, text, Color.new(150, 152, 175))
+		Font.print(FONT16, 960 / 2 - Font.getTextWidth(FONT16, text) / 2, 272 + 172 / 2 + 10, text, Color.new(152, 164, 198))
 	end
-	if prog and not Settings.SkipCacheChapterChecking then
-		Graphics.fillRect(150, 150 + 660, 272 + 172 / 2 + 42, 272 + 172 / 2 + 45, Color.new(60, 60, 80))
-		Graphics.fillRect(150, 150 + 660 * prog, 272 + 172 / 2 + 42, 272 + 172 / 2 + 45, Color.new(150, 120, 255))
+	if prog then
+		Graphics.fillRect(150, 150 + 660, 272 + 172 / 2 + 42, 272 + 172 / 2 + 46, Color.new(36, 44, 72))
+		Graphics.fillRect(150, 150 + 660 * prog, 272 + 172 / 2 + 42, 272 + 172 / 2 + 46, Color.new(64, 156, 255))
 	end
 	if logo then
 		Graphics.drawImage(480 - 666 / 2, 272 - 172 / 2, logo.e)
@@ -372,7 +347,7 @@ local rawTouchX = nil
 
 ---Where a touch landed, for the input line of the log
 local function touchContext()
-	local parts = {AppMode == READER and "reader" or tostring(Menu.getMode())}
+	local parts = {AppMode == PLAYER and "player" or tostring(Menu.getMode())}
 	if Details.getStatus() ~= "END" then
 		parts[#parts + 1] = "details"
 	end
@@ -419,7 +394,7 @@ local function input()
 		heldBack = heldBack or "connection message"
 	end
 
-	if touch2.x and AppMode ~= READER then
+	if touch2.x then
 		is_touch_locked = true
 		heldBack = heldBack or "two fingers"
 	elseif not touch.x then
@@ -448,12 +423,8 @@ local function input()
 			AppUpdate.input(oldPad, pad, oldTouch, touch)
 		elseif Dialog.isOpen() then
 			Dialog.input(oldPad, pad, oldTouch, touch)
-		elseif ReaderSheet.takesInput(pad) then
-			ReaderSheet.input(oldPad, pad, oldTouch, touch)
 		elseif AppMode == MENU then
 			Menu.input(oldPad, pad, oldTouch, touch)
-		elseif AppMode == READER then
-			Reader.input(oldPad, pad, oldTouch, touch, oldTouch2, touch2)
 		elseif AppMode == PLAYER then
 			VideoPlayer.input(oldPad, pad, oldTouch, touch)
 		end
@@ -496,9 +467,6 @@ local function update()
 		else
 			Panel.hide()
 		end
-	elseif AppMode == READER then
-		Reader.update()
-		Panel.hide()
 	elseif AppMode == PLAYER then
 		VideoPlayer.update()
 		Panel.hide()
@@ -524,16 +492,13 @@ local function draw()
 	Diag.stepStart()
 	if AppMode == MENU then
 		Menu.draw()
-	elseif AppMode == READER then
-		Reader.draw()
-		ReaderSheet.draw()
 	elseif AppMode == PLAYER then
 		VideoPlayer.draw()
 	end
 	Diag.stepEnd("screen draw")
 	Loading.draw()
 	if fade > 0 then
-		Graphics.fillRect(0, 960, 0, 544, Color.new(16, 17, 26, 255 * fade))
+		Graphics.fillRect(0, 960, 0, 544, Color.new(12, 14, 24, 255 * fade))
 		if logo then
 			Graphics.drawImage(480 - 666 / 2, 272 - 172 / 2, logo.e, Color.new(255, 255, 255, 255 * fade))
 		end
@@ -601,15 +566,14 @@ local function recover(err)
 		error(err, 0)
 	end
 	pcall(Dialog.close)
-	if AppMode == READER then
-		AppMode = MENU
-	elseif AppMode == PLAYER then
+	if AppMode == PLAYER then
 		pcall(VideoPlayer.close)
 		AppMode = MENU
 	end
 	pcall(Textures.reclaim, math.huge)
 	pcall(Menu.setMode, "LIBRARY")
-	pcall(Notifications.push, Language[Settings.Language].OTAKIO.ERROR_RECOVERED or "Something went wrong; back to the Library")
+	local lo = Language[Settings.Language].ANIKIO or Language[Settings.Language].OTAKIO or {}
+	pcall(Notifications.push, lo.ERROR_RECOVERED or "Something went wrong; back to the Library", 2500, "error")
 end
 
 local function frame()

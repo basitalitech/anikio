@@ -1,4 +1,4 @@
----Backup / restore (Mihon-like) and one-tap migration from NOBORU.
+---Anikio Backup & Restore (library, watch progress, settings, extensions, media servers, tracker links).
 Backup = {}
 
 local DIR = Config.DATA .. "backups/"
@@ -55,7 +55,8 @@ function Backup.create(opts)
 		settings = {},
 		extensions = {},
 		repos = {},
-		servers = (Servers and Servers.getAll and Servers.getAll()) or {}
+		servers = (Servers and Servers.getAll and Servers.getAll()) or {},
+		trackerLinks = (Trackers and Trackers.exportLinks and Trackers.exportLinks()) or {}
 	}
 	for i, m in ipairs(Database.getAll()) do
 		if canYield and i % 10 == 0 then
@@ -165,7 +166,7 @@ local function restore(path)
 		end
 	end
 	if data.settings then
-		for _, k in ipairs({"MaxVideoHeight", "SkipIntroSeconds", "SeekStepSeconds", "AutoPlayNext"}) do
+		for _, k in ipairs({"MaxVideoHeight", "SkipIntroSeconds", "SeekStepSeconds", "AutoPlayNext", "PlayerAspect", "SubSize", "SubStyle", "NightDimmer", "ShowPlayerStats"}) do
 			if data.settings[k] ~= nil then
 				Settings[k] = data.settings[k]
 			end
@@ -174,6 +175,9 @@ local function restore(path)
 	Settings.save()
 	if type(data.servers) == "table" and #data.servers > 0 and Servers and Servers.replaceAll then
 		Servers.replaceAll(data.servers)
+	end
+	if type(data.trackerLinks) == "table" and Trackers and Trackers.importLinks then
+		Trackers.importLinks(data.trackerLinks)
 	end
 	for _, url in ipairs(data.repos or {}) do
 		Extensions.addRepo(url)
@@ -228,45 +232,5 @@ function Backup.restoreMenu()
 		Dialog.confirm(L().RESTORE_BACKUP_Q, item.value, function()
 			restore(DIR .. item.value)
 		end)
-	end)
-end
-
----Imports library, reading progress and parsers from a NOBORU installation
-function Backup.importNoboru()
-	local root = "ux0:data/noboru/"
-	if not FS.dirExists(root) then
-		Notifications.push(L().NOBORU_NOT_FOUND)
-		return
-	end
-	Dialog.confirm(L().IMPORT_NOBORU_Q, L().IMPORT_NOBORU_DESC, function()
-		-- pending chapter lists are written first, so they can't overwrite the imported ones afterwards
-		Cache.flushChapters()
-		local parsers = Extensions.importNoboruParsers()
-		local lib = FS.loadTable(root .. "save.dat") or {}
-		local added = 0
-		for i = 1, #lib do
-			local m = lib[i]
-			if type(m) == "table" and m.ParserID and m.Link then
-				local manga = CreateManga(m.Name, m.Link, m.ImageLink or "", m.ParserID, m.RawLink, m.BrowserLink)
-				if manga then
-					manga.Data = m.Data
-					if not Database.check(manga) then
-						Database.addManga(manga)
-						added = added + 1
-					end
-					Cache.addManga(manga)
-					local key = Database.getKey(manga)
-					for _, file in ipairs({"bookmarks.dat", "chapters.dat"}) do
-						if FS.exists(root .. "cache/" .. key .. "/" .. file) then
-							FS.copy(root .. "cache/" .. key .. "/" .. file, CACHE .. key .. "/" .. file)
-						end
-					end
-					Cache.loadBookmarks(manga)
-				end
-			end
-		end
-		Cache.save()
-		Database.touch()
-		Notifications.push(string.format(L().NOBORU_IMPORTED, added, parsers), 2500)
 	end)
 end

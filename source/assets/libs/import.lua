@@ -41,9 +41,21 @@ function Import.isSubtitleFile(name)
 	return ext ~= nil and SUB_EXT[ext] == true
 end
 
-local function isLegacyArchive(name)
-	local ext = Import.getExtension(name)
-	return ext == "cbz" or ext == "zip"
+---Lightweight check (no disk reads) whether a video file has any matching sidecar subtitle in `dirEntries`
+function Import.hasSidecarSubtitles(videoName, dirEntries)
+	local base = tostring(videoName or ""):match("^(.*)%..-$") or tostring(videoName or "")
+	local baseLow = base:lower()
+	for i = 1, #(dirEntries or {}) do
+		local f = dirEntries[i]
+		if f and not f.directory and Import.isSubtitleFile(f.name) then
+			local low = f.name:lower()
+			local ext = Import.getExtension(f.name)
+			if low == baseLow .. "." .. ext or low:sub(1, #baseLow + 1) == baseLow .. "." then
+				return true
+			end
+		end
+	end
+	return false
 end
 
 local function normalizePath(p)
@@ -169,13 +181,25 @@ end
 ---Gives folder & video list of opened directory.
 ---Table elements: {`name`: string, `directory`: boolean, `active`: boolean, `size`: number}
 function Import.listDir()
+	local realNow = normalizePath(currentPath)
+	if realNow:find("^uma0:") and not doesDirExist("uma0:") then
+		currentPath = rootPath
+		directoryList = nil
+		if Notifications and Notifications.push then
+			Notifications.push("External storage (uma0:) unmounted")
+		end
+	end
 	if directoryList == nil then
 		local realDir = normalizePath(currentPath)
 		local list = listDirectory(realDir) or {}
 		local dirs, files = {}, {}
 		for i = 1, #list do
 			local file = list[i]
-			file.active = file.directory or Import.isVideoFile(file.name) or isLegacyArchive(file.name)
+			file.active = file.directory or Import.isVideoFile(file.name)
+			if not file.directory and file.active then
+				file.hasSubs = Import.hasSidecarSubtitles(file.name, list)
+				file.ext = (Import.getExtension(file.name) or ""):upper()
+			end
 			if file.directory then
 				dirs[#dirs + 1] = file
 			else
@@ -227,6 +251,14 @@ function Import.go(item)
 		directoryList = nil
 	elseif Import.isVideoFile(item.name) then
 		local realDir = normalizePath(currentPath)
+		if realDir:find("^uma0:") and not doesDirExist("uma0:") then
+			currentPath = rootPath
+			directoryList = nil
+			if Notifications and Notifications.push then
+				Notifications.push("External storage (uma0:) unmounted")
+			end
+			return
+		end
 		local entries = listDirectory(realDir) or {}
 		local episodes = Import.buildEpisodeList(realDir, entries)
 		local selectedIdx = 1
@@ -243,26 +275,6 @@ function Import.go(item)
 			})
 			AppMode = PLAYER
 		end
-	elseif isLegacyArchive(item.name) and Reader and Reader.load then
-		Reader.load(
-			{
-				{
-					FastLoad = true,
-					Name = item.name:match("(.*)%..-$"),
-					Link = "AABBCCDDEEFFGG",
-					Path = normalizePath(currentPath) .. item.name,
-					Pages = {},
-					Manga = {
-						Name = item.name:match("(.*)%..-$"),
-						Link = "AABBCCDDEEFFGG",
-						ImageLink = "",
-						ParserID = "IMPORTED"
-					}
-				}
-			},
-			1
-		)
-		AppMode = READER
 	end
 end
 

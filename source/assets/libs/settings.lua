@@ -1,44 +1,27 @@
 Settings = {
 	Language = "Default",
-	Theme = "Otakio",
+	Theme = "Anikio",
 	Version = Config.VERSION,
 	NSFW = false,
-	Orientation = "Horizontal",
-	ZoomReader = "Smart",
-	DoubleTapReader = true,
-	PressEdgesToChangePage = false,
 	KeyType = "EU",
-	ReaderDirection = "RIGHT",
 	HideInOffline = true,
 	SkipFontLoad = false,
 	ParserLanguage = "DIF",
 	LibrarySorting = "Date added",
 	ChapterSorting = "1->N",
 	RefreshLibAtStart = false,
-	ChangingPageButtons = "LR",
-	-- L/R in the webtoon (vertical scroll) reader: "PAGE" jumps to the next/previous page, "SCROLL" scrolls a screen
-	WebtoonLR = "PAGE",
-	LeftStickDeadZone = 30,
-	LeftStickSensitivity = 1,
-	RightStickDeadZone = 30,
-	RightStickSensitivity = 1,
 	SilentDownloads = false,
 	UseProxy = false,
 	ProxyIP = "192.168.0.1",
 	ProxyPort = "8080",
 	UseProxyAuth = false,
 	ProxyAuth = "login:password",
-	SkipCacheChapterChecking = true,
 	ConnectionTime = 10,
 	FavouriteParsers = {},
 	SaveDataPath = "ux0",
 	LoadSummary = true,
-	-- Otakio
 	ImageProxy = "Auto",
 	AutoBackup = 7, -- days between automatic backups (0: off)
-	DataSaver = false,
-	PreloadPages = 3,
-	SaveImageFormat = "Original",
 	AutoUpdateExtensions = false,
 	CheckExtUpdatesAtStart = true,
 	AppAutoUpdate = true,
@@ -47,23 +30,24 @@ Settings = {
 	LibraryFilter = "All",
 	Categories = {},
 	ExtLanguages = {},
-	ExtLangGroups = 2, -- version of the source language groups (2: ko, id, vi, th, tr, pl split from "other")
+	ExtLangGroups = 2,
 	ShowFPS = false,
 	UIFontSize = "Normal",
-	ReaderLook = {}, -- page colors: readersheet.lua (ReaderLook.get completes it)
-	-- Anikio player defaults
+	-- Anikio player defaults (persisted across sessions & PlayerSheet)
 	MaxVideoHeight = 720,
 	SkipIntroSeconds = 85,
 	SeekStepSeconds = 10,
-	AutoPlayNext = true
+	AutoPlayNext = true,
+	PlayerAspect = "Fit",
+	SubSize = "Medium",
+	SubStyle = "Box",
+	NightDimmer = 0,
+	ShowPlayerStats = false
 }
 
 NSFWLock = System.doesFileExist("ux0:data/anikio/.lock")
 
 local settingsDefaults = table.clone(Settings)
-
-DeadZoneValues = { 20, 30, 40, 50, 90 }
-SensitivityValues = { 0.25, 0.50, 0.75, 1, 1.25, 1.5, 1.75 }
 
 local settings = Settings
 
@@ -77,9 +61,6 @@ local readFile = System.readFile
 local sizeFile = System.sizeFile
 local doesFileExist = System.doesFileExist
 local doesDirExist = System.doesDirExist
-local createDirectory = System.createDirectory
-
-
 
 ---Sets colors from Themes[Settings.Theme] to their values
 local function setTheme(name)
@@ -106,7 +87,7 @@ function Settings.getSaveDrivePath()
 	end
 end
 
----Table of all available options
+---Table of all available options (anime-first, no legacy manga controls)
 local settingsListTree = {
 	"Language",
 	"ChangeUI",
@@ -114,8 +95,8 @@ local settingsListTree = {
 	"Catalogs",
 	"ExtensionsSettings",
 	"MediaServers",
+	"Trackers",
 	"Reader",
-	"Controls",
 	"Network",
 	"Data",
 	"Other",
@@ -137,27 +118,28 @@ local settingsListTree = {
 	ExtensionsSettings = {
 		"ExtensionRepos",
 		"CheckExtUpdatesAtStart",
-		"AutoUpdateExtensions",
-		"ImportNoboruParsers"
+		"AutoUpdateExtensions"
 	},
 	Reader = {
 		"MaxVideoHeight",
 		"SkipIntroSeconds",
 		"SeekStepSeconds",
 		"AutoPlayNext",
+		"PlayerAspect",
+		"SubSize",
+		"SubStyle",
+		"ShowPlayerStats",
 		"Incognito"
 	},
 	Network = {
 		"ConnectionTime",
 		"ImageProxy",
-		"DataSaver",
 		"Proxy"
 	},
 	Data = {
 		"CreateBackup",
 		"AutoBackup",
 		"RestoreBackup",
-		"ImportNoboruData",
 		"SaveDataPath",
 		"ClearLibrary",
 		"ClearCache",
@@ -166,39 +148,19 @@ local settingsListTree = {
 		"ResetAllSettings"
 	},
 	Other = {
-		"SkipFontLoading",
-		"SilentDownloads",
-		"SkipCacheChapterChecking",
-		"LoadSummary",
+		"SwapXO",
 		"UIFontSize",
+		"LoadSummary",
+		"SilentDownloads",
+		"SkipFontLoading",
 		"ShowFPS"
 	},
 	About = {
 		"ShowVersion",
 		"AppAutoUpdate",
 		"CheckAppUpdate"
-	},
-	Controls = {
-		"SwapXO",
-		"ChangingPageButtons",
-		"WebtoonLR",
-		"LeftStickDeadZone",
-		"LeftStickSensitivity",
-		"RightStickDeadZone",
-		"RightStickSensitivity"
 	}
 }
-
--- importing from NOBORU only makes sense when its data folder is on the memory card
-if not doesDirExist("ux0:data/noboru") then
-	for _, node in ipairs({settingsListTree.ExtensionsSettings, settingsListTree.Data}) do
-		for i = #node, 1, -1 do
-			if node[i] == "ImportNoboruParsers" or node[i] == "ImportNoboruData" then
-				table.remove(node, i)
-			end
-		end
-	end
-end
 
 ---Table of current options
 local settingsListCurrentNode = settingsListTree
@@ -206,16 +168,6 @@ local settingsListCurrentPath = {}
 local settingsListCurrentNodeName = "MainSettingsMenu"
 local settingsListCurrentPathNames = {}
 
----@param source table
----@param settingName string
----@param values table
----Sets `settings[setting_name]` value to `source[setting_name]` if value is in `values` table
----
----Example:
----
----`setSetting(new_settings, "SpeedOfScrolling", {1,5,10}) ->`
----
----`sets Settings.SpeedOfScrolling to new_settings.SpeedOfScrolling if it is 1, 5 or 10 else sets to nil`
 local function setSetting(source, settingName, values)
 	local newValue = source[settingName]
 	if newValue == nil then
@@ -253,7 +205,7 @@ function settings.load()
 					setSetting(new, "NSFW", { false })
 					if settingsListTree and settingsListTree.Catalogs and settingsListTree.Catalogs[1] then
 						table.remove(settingsListTree.Catalogs, 1)
-						for k, v in pairs(Language) do
+						for k in pairs(Language) do
 							Language[k].SETTINGS_DESCRIPTION.Catalogs = nil
 						end
 					end
@@ -261,40 +213,29 @@ function settings.load()
 					setSetting(new, "NSFW", { true, false })
 				end
 				setSetting(new, "SkipFontLoad", { true, false })
-				setSetting(new, "Orientation", { "Horizontal", "Vertical" })
-				setSetting(new, "ZoomReader", { "Width", "Height", "Smart" })
-				setSetting(new, "ReaderDirection", { "LEFT", "RIGHT", "DOWN", "WEBTOON" })
 				setSetting(new, "KeyType", { "JP", "EU" })
 				setSetting(new, "HideInOffline", { true, false })
-				setSetting(new, "DoubleTapReader", { true, false })
+				-- Migrate legacy default "Otakio" theme seamlessly to "Anikio"
+				if new.Theme == "Otakio" then
+					new.Theme = "Anikio"
+				end
 				setSetting(new, "Theme", Themes)
 				setSetting(new, "ChapterSorting", { "1->N", "N->1" })
 				setSetting(new, "RefreshLibAtStart", { true, false })
-				setSetting(new, "ChangingPageButtons", { "DPAD", "LR" })
-				setSetting(new, "WebtoonLR", { "PAGE", "SCROLL" })
-				setSetting(new, "LeftStickDeadZone", DeadZoneValues)
-				setSetting(new, "LeftStickSensitivity", SensitivityValues)
-				setSetting(new, "RightStickDeadZone", DeadZoneValues)
-				setSetting(new, "RightStickSensitivity", SensitivityValues)
 				setSetting(new, "SilentDownloads", { true, false })
 				setSetting(new, "UseProxy", { true, false })
 				setSetting(new, "ProxyIP", {})
 				setSetting(new, "ProxyPort", {})
 				setSetting(new, "UseProxyAuth", { true, false })
 				setSetting(new, "ProxyAuth", {})
-				setSetting(new, "SkipCacheChapterChecking", { true, false })
 				setSetting(new, "ConnectionTime", {})
 				setSetting(new, "FavouriteParsers", {})
 				setSetting(new, "SaveDataPath", { "ux0", "uma0" })
-				setSetting(new, "PressEdgesToChangePage", { true, false })
 				setSetting(new, "LoadSummary", { true, false })
 				setSetting(new, "LibrarySorting", Database.SORT_MODES)
 				setSetting(new, "LibraryFilter", Database.FILTERS)
 				setSetting(new, "ImageProxy", { "Auto", "Off" })
 				setSetting(new, "AutoBackup", { 0, 1, 3, 7 })
-				setSetting(new, "DataSaver", { true, false })
-				setSetting(new, "PreloadPages", { 0, 1, 2, 3, 5, 8 })
-				setSetting(new, "SaveImageFormat", { "Original", "PNG", "JPEG", "WebP" })
 				setSetting(new, "AutoUpdateExtensions", { true, false })
 				setSetting(new, "CheckExtUpdatesAtStart", { true, false })
 				setSetting(new, "AppAutoUpdate", { true, false })
@@ -306,6 +247,11 @@ function settings.load()
 				setSetting(new, "SkipIntroSeconds", { 30, 60, 80, 85, 90, 120 })
 				setSetting(new, "SeekStepSeconds", { 5, 10, 15, 30 })
 				setSetting(new, "AutoPlayNext", { true, false })
+				setSetting(new, "PlayerAspect", { "Fit", "Fill", "16:9", "4:3" })
+				setSetting(new, "SubSize", { "Small", "Medium", "Large" })
+				setSetting(new, "SubStyle", { "Box", "Outline", "Minimal" })
+				setSetting(new, "NightDimmer", { 0, 20, 40, 60 })
+				setSetting(new, "ShowPlayerStats", { true, false })
 				if type(new.ExtLanguages) == "table" then
 					local set = {}
 					for _, id in ipairs(SOURCE_LANG_GROUPS) do
@@ -313,8 +259,6 @@ function settings.load()
 							set[id] = true
 						end
 					end
-					-- Korean, Indonesian, Vietnamese, Thai, Turkish and Polish used to be part of "Other": a saved
-					-- choice that had "Other" keeps showing them now that they are groups of their own
 					if set.other and new.ExtLangGroups ~= 2 then
 						for _, id in ipairs({"ko", "id", "vi", "th", "tr", "pl"}) do
 							set[id] = true
@@ -322,8 +266,6 @@ function settings.load()
 					end
 					settings.ExtLanguages = set
 				end
-				-- the Browse language filter is checked after the chosen source languages are loaded (it depends on them);
-				-- "BRA" saved by older versions is now "PRT" (Portuguese covers pt-BR and pt sources)
 				if new.ParserLanguage == "BRA" then
 					new.ParserLanguage = "PRT"
 				end
@@ -331,30 +273,29 @@ function settings.load()
 				if type(new.Categories) == "table" then
 					settings.Categories = new.Categories
 				end
-				if type(new.ReaderLook) == "table" then
-					settings.ReaderLook = new.ReaderLook -- checked by ReaderLook.get
-				end
 			end
 		end
 		closeFile(fh)
 	end
 	settings.save()
-	GenPanels()
-	Network.setConnectionTime(settings.ConnectionTime or 10)
+	if GenPanels then
+		GenPanels()
+	end
+	if Network and Network.setConnectionTime then
+		Network.setConnectionTime(settings.ConnectionTime or 10)
+	end
 	SCE_CTRL_CROSS = settings.KeyType == "JP" and circle or cross
 	SCE_CTRL_CIRCLE = settings.KeyType == "JP" and cross or circle
-	SCE_CTRL_RIGHTPAGE = settings.ChangingPageButtons == "DPAD" and SCE_CTRL_RIGHT or SCE_CTRL_RTRIGGER
-	SCE_CTRL_LEFTPAGE = settings.ChangingPageButtons == "DPAD" and SCE_CTRL_LEFT or SCE_CTRL_LTRIGGER
-	SCE_LEFT_STICK_DEADZONE = settings.LeftStickDeadZone
-	SCE_LEFT_STICK_SENSITIVITY = settings.LeftStickSensitivity
-	SCE_RIGHT_STICK_DEADZONE = settings.RightStickDeadZone
-	SCE_RIGHT_STICK_SENSITIVITY = settings.RightStickSensitivity
 	if not Themes[settings.Theme] then
-		settings.Theme = "Otakio"
+		settings.Theme = "Anikio"
 	end
 	setTheme(settings.Theme)
-	FrameStats.show = settings.ShowFPS
-	ApplyUIFontSize(settings.UIFontSize)
+	if FrameStats then
+		FrameStats.show = settings.ShowFPS
+	end
+	if ApplyUIFontSize then
+		ApplyUIFontSize(settings.UIFontSize)
+	end
 end
 
 ---Saves settings in `ux0:data/anikio/settings.ini`
@@ -374,21 +315,14 @@ function settings.save()
 	closeFile(fh)
 end
 
----@return table
----Return list of available options
 function settings.list()
 	return settingsListCurrentNode
 end
 
----@param mode string
----@return boolean
----Checks if setting is submenu
 function settings.isTab(mode)
 	return settingsListCurrentNode[mode] ~= nil
 end
 
----@param mode string
----Sets settings menu as submenu `mode`
 function settings.setTab(mode)
 	if settingsListCurrentNode[mode] then
 		settingsListCurrentPath[#settingsListCurrentPath + 1] = settingsListCurrentNode
@@ -398,19 +332,14 @@ function settings.setTab(mode)
 	end
 end
 
----@return boolean
----Checks if settings not in main settings menu (subsettings screen)
 function settings.inTab()
 	return #settingsListCurrentPath > 0
 end
 
----@return string
----Returns tab name of settings that user is in
 function settings.getTab()
 	return settingsListCurrentNodeName
 end
 
----Throws in main settings menu
 function settings.back()
 	if #settingsListCurrentPath > 0 then
 		settingsListCurrentNode = settingsListCurrentPath[#settingsListCurrentPath]
@@ -435,10 +364,12 @@ end
 ---Checklist of the source languages kept active in Extensions and Browse (none ticked = all languages)
 function Settings.chooseSourceLanguages(onDone)
 	local LS = Language[settings.Language]
+	local L = LS.ANIKIO or LS.OTAKIO
+	local EN = Language.English.ANIKIO or Language.English.OTAKIO
 	local items = {}
 	for _, g in ipairs(Screens.EXTENSIONS.langGroups()) do
 		local set = settings.ExtLanguages
-		items[#items + 1] = {label = LS.OTAKIO[g.label] or Language.English.OTAKIO[g.label] or g.id, value = g.id,
+		items[#items + 1] = {label = L[g.label] or EN[g.label] or g.id, value = g.id,
 			checked = type(set) == "table" and set[g.id] == true}
 	end
 	Dialog.checklist(LS.SETTINGS.SourceLanguages or Language.English.SETTINGS.SourceLanguages, items, function(result)
@@ -460,6 +391,7 @@ end
 ---Short text of the active source languages ("EN, PT" or "All")
 function Settings.sourceLanguagesText()
 	local LS = Language[settings.Language]
+	local L = LS.ANIKIO or LS.OTAKIO
 	local out = {}
 	for _, id in ipairs(SOURCE_LANG_GROUPS) do
 		if type(settings.ExtLanguages) == "table" and settings.ExtLanguages[id] then
@@ -467,7 +399,7 @@ function Settings.sourceLanguagesText()
 		end
 	end
 	if #out == 0 then
-		return LS.OTAKIO.ALL or "All"
+		return L.ALL or "All"
 	end
 	return table.concat(out, ", ")
 end
@@ -513,7 +445,7 @@ SettingsFunctions = {
 				sel = i
 			end
 		end
-		-- the whole app previews the theme under the cursor; Circle goes back to the one in use
+		-- live preview of the theme under the cursor; Circle goes back to the one in use
 		Dialog.choice(Language[settings.Language].SETTINGS.ChangeUI, items, sel, function(item)
 			settings.Theme = item.value
 			setTheme(settings.Theme)
@@ -534,33 +466,20 @@ SettingsFunctions = {
 	HideInOffline = function()
 		settings.HideInOffline = not settings.HideInOffline
 	end,
-	ReaderOrientation = function()
-		settings.Orientation = table.next(settings.Orientation, { "Horizontal", "Vertical" })
-	end,
-	ZoomReader = function()
-		settings.ZoomReader = table.next(settings.ZoomReader, { "Width", "Height", "Smart" })
-	end,
-	ReaderDirection = function()
-		settings.ReaderDirection = table.next(settings.ReaderDirection, { "LEFT", "RIGHT", "DOWN", "WEBTOON" })
-	end,
-	DoubleTapReader = function()
-		settings.DoubleTapReader = not settings.DoubleTapReader
-	end,
 	ClearLibrary = function()
 		Database.clear()
-		Notifications.push(Language[settings.Language].NOTIFICATIONS.LIBRARY_CLEARED)
+		Notifications.push(Language[settings.Language].NOTIFICATIONS.LIBRARY_CLEARED, nil, "success")
 	end,
 	ClearCache = function()
 		Cache.clear()
-		Notifications.push(Language[settings.Language].NOTIFICATIONS.CACHE_CLEARED)
+		Notifications.push(Language[settings.Language].NOTIFICATIONS.CACHE_CLEARED, nil, "success")
 	end,
 	ClearAllCache = function()
 		Cache.clear("all")
-		-- engine 2 keeps the cookies sites set during the session: clearing all the cache forgets them too
 		if Network.clearCookies then
 			pcall(Network.clearCookies)
 		end
-		Notifications.push(Language[settings.Language].NOTIFICATIONS.CACHE_CLEARED)
+		Notifications.push(Language[settings.Language].NOTIFICATIONS.CACHE_CLEARED, nil, "success")
 	end,
 	ClearChapters = function()
 		ChapterSaver.clear()
@@ -594,6 +513,11 @@ SettingsFunctions = {
 			Servers.menu()
 		end
 	end,
+	Trackers = function()
+		if Trackers and Trackers.settingsMenu then
+			Trackers.settingsMenu()
+		end
+	end,
 	CheckExtUpdatesAtStart = function()
 		settings.CheckExtUpdatesAtStart = not settings.CheckExtUpdatesAtStart
 	end,
@@ -602,13 +526,6 @@ SettingsFunctions = {
 	end,
 	AutoUpdateExtensions = function()
 		settings.AutoUpdateExtensions = not settings.AutoUpdateExtensions
-	end,
-	ImportNoboruParsers = function()
-		local n = Extensions.importNoboruParsers()
-		Notifications.push(string.format(Language[settings.Language].OTAKIO.IMPORTED_N, n))
-	end,
-	PreloadPages = function()
-		settings.PreloadPages = table.next(settings.PreloadPages or 3, { 0, 1, 2, 3, 5, 8 })
 	end,
 	Incognito = function()
 		settings.Incognito = not settings.Incognito
@@ -625,14 +542,20 @@ SettingsFunctions = {
 	AutoPlayNext = function()
 		settings.AutoPlayNext = not (settings.AutoPlayNext ~= false)
 	end,
-	SaveImageFormat = function()
-		settings.SaveImageFormat = table.next(settings.SaveImageFormat or "Original", { "Original", "PNG", "JPEG", "WebP" })
+	PlayerAspect = function()
+		settings.PlayerAspect = table.next(settings.PlayerAspect or "Fit", { "Fit", "Fill", "16:9", "4:3" })
+	end,
+	SubSize = function()
+		settings.SubSize = table.next(settings.SubSize or "Medium", { "Small", "Medium", "Large" })
+	end,
+	SubStyle = function()
+		settings.SubStyle = table.next(settings.SubStyle or "Box", { "Box", "Outline", "Minimal" })
+	end,
+	ShowPlayerStats = function()
+		settings.ShowPlayerStats = not settings.ShowPlayerStats
 	end,
 	ImageProxy = function()
 		settings.ImageProxy = table.next(settings.ImageProxy or "Auto", { "Auto", "Off" })
-	end,
-	DataSaver = function()
-		settings.DataSaver = not settings.DataSaver
 	end,
 	UIFontSize = function()
 		settings.UIFontSize = table.next(settings.UIFontSize or "Normal", UI_TEXT_SIZES)
@@ -654,53 +577,34 @@ SettingsFunctions = {
 	RestoreBackup = function()
 		Backup.restoreMenu()
 	end,
-	ImportNoboruData = function()
-		Backup.importNoboru()
-	end,
 	ChapterSorting = function()
 		settings.ChapterSorting = table.next(settings.ChapterSorting, { "1->N", "N->1" })
 	end,
 	RefreshLibAtStart = function()
-		settings.RefreshLibAtStart = table.next(settings.RefreshLibAtStart, { true, false })
-	end,
-	WebtoonLR = function()
-		settings.WebtoonLR = table.next(settings.WebtoonLR, { "PAGE", "SCROLL" })
-	end,
-	ChangingPageButtons = function()
-		settings.ChangingPageButtons = table.next(settings.ChangingPageButtons, { "DPAD", "LR" })
-		SCE_CTRL_RIGHTPAGE = settings.ChangingPageButtons == "DPAD" and SCE_CTRL_RIGHT or SCE_CTRL_RTRIGGER
-		SCE_CTRL_LEFTPAGE = settings.ChangingPageButtons == "DPAD" and SCE_CTRL_LEFT or SCE_CTRL_LTRIGGER
-	end,
-	LeftStickDeadZone = function()
-		settings.LeftStickDeadZone = table.next(settings.LeftStickDeadZone, DeadZoneValues)
-		SCE_LEFT_STICK_DEADZONE = settings.LeftStickDeadZone
-	end,
-	LeftStickSensitivity = function()
-		settings.LeftStickSensitivity = table.next(settings.LeftStickSensitivity, SensitivityValues)
-		SCE_LEFT_STICK_SENSITIVITY = settings.LeftStickSensitivity
-	end,
-	RightStickDeadZone = function()
-		settings.RightStickDeadZone = table.next(settings.RightStickDeadZone, DeadZoneValues)
-		SCE_RIGHT_STICK_DEADZONE = settings.RightStickDeadZone
-	end,
-	RightStickSensitivity = function()
-		settings.RightStickSensitivity = table.next(settings.RightStickSensitivity, SensitivityValues)
-		SCE_RIGHT_STICK_SENSITIVITY = settings.RightStickSensitivity
+		settings.RefreshLibAtStart = not settings.RefreshLibAtStart
 	end,
 	ResetAllSettings = function()
-		for k, v in pairs(settingsDefaults) do
-			if k ~= "FavouriteParsers" and k ~= "Language" and k ~= "Theme" and k ~= "Categories" then
-				settings[k] = v
+		local LS = Language[Settings.Language]
+		local O = LS.ANIKIO or LS.OTAKIO
+		Dialog.confirm(LS.SETTINGS.ResetAllSettings, O.RESET_SETTINGS_Q or "Reset all settings to defaults?", function()
+			for k, v in pairs(settingsDefaults) do
+				if k ~= "FavouriteParsers" and k ~= "Language" and k ~= "Theme" and k ~= "Categories" then
+					settings[k] = v
+				end
 			end
-		end
-		Notifications.push(Language[Settings.Language].NOTIFICATIONS.SETTINGS_RESET)
+			Settings.setKeyType(settings.KeyType)
+			ApplyUIFontSize(settings.UIFontSize)
+			FrameStats.show = settings.ShowFPS
+			Settings.save()
+			Notifications.push(LS.NOTIFICATIONS.SETTINGS_RESET, nil, "success")
+		end)
 	end,
 	SilentDownloads = function()
 		settings.SilentDownloads = not settings.SilentDownloads
 	end,
 	Proxy = function(selected)
 		local LS = Language[settings.Language]
-		local O = LS.OTAKIO
+		local O = LS.ANIKIO or LS.OTAKIO
 		local items = {
 			{label = LS.SETTINGS.UseProxy, sub = settings.UseProxy and O.YES or O.NO, value = "use"},
 			{label = O.PROXY_ADDRESS, sub = settings.ProxyIP .. ":" .. settings.ProxyPort, value = "address"},
@@ -731,9 +635,6 @@ SettingsFunctions = {
 			SettingsFunctions.Proxy(index)
 		end, selected)
 	end,
-	SkipCacheChapterChecking = function()
-		settings.SkipCacheChapterChecking = not settings.SkipCacheChapterChecking
-	end,
 	ConnectionTime = function()
 		local typed = TextInput(Language[settings.Language].SETTINGS.InputValue, settings.ConnectionTime, 128, TYPE_NUMBER)
 		local new_time = tonumber(typed)
@@ -742,9 +643,6 @@ SettingsFunctions = {
 			Network.setConnectionTime(settings.ConnectionTime or 10)
 		end
 		Keyboard.clear()
-	end,
-	PressEdgesToChangePage = function()
-		settings.PressEdgesToChangePage = not settings.PressEdgesToChangePage
 	end,
 	SaveDataPath = function()
 		settings.SaveDataPath = table.next(settings.SaveDataPath, { "ux0", "uma0" })

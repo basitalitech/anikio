@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VITASDK="${VITASDK:-/home/basitali/vitasdk}"
+VITASDK="${VITASDK:-/usr/local/vitasdk}"
 export PATH="$VITASDK/bin:$PATH"
 PREFIX="$ROOT/engine/_build/prefix"
 SRC="$ROOT/engine/_build/FFmpeg-vita"

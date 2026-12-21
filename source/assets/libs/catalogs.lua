@@ -9,6 +9,7 @@ local TOUCH_MODES = TOUCH_MODES
 local doesFileExist = System.doesFileExist
 local doesDirExist = System.doesDirExist
 local listDirectory = System.listDirectory
+local getFreeSpace = System.getFreeSpace
 local abs, ceil, floor, max, min = math.abs, math.ceil, math.floor, math.max, math.min
 local copyFile = CopyFile
 
@@ -21,6 +22,7 @@ local PITCH_X = MANGA_WIDTH + GAP
 local PITCH_Y = MANGA_HEIGHT + GAP + 6
 local GRID_X = X0 + floor(((X1 - X0) - (COLS * MANGA_WIDTH + (COLS - 1) * GAP)) / 2)
 local ROW_H = 72
+local DL_QUEUE_ROW_H = 88
 local LIST_TOP = 64
 
 local function gridTop()
@@ -45,24 +47,30 @@ local listVersion = -1
 
 local chaptersFolderSize
 local cacheFolderSize
-local sure_clear_library
-local sure_clear_chapters
-local sure_clear_all_cache
-local sure_clear_cache
 local manga_load_status = 0
+local freeSpaceCache = {text = nil, color = nil, t = -99999, drive = nil}
 
 local smilesList = {"ಥ_ಥ", "ಠ_ಠ", "ヽ(`Д´)ﾉ", "°Д°", "(ó﹏ò｡)", "(╥﹏╥)", "(⊙_⊙)", "ʘ‿ʘ", "(￣ω￣)", "(´• ω •`) ♡", "(⌒_⌒;)", "(✧∀✧)/"}
 local smile = nil
 
 local function L()
-	return Language[Settings.Language].OTAKIO
+	local ls = Language[Settings.Language]
+	return ls.ANIKIO or ls.OTAKIO
 end
 
 -- height of the credits card under the About rows
-local CREDITS_H = 450
+local CREDITS_H = 420
 
 local function isGrid()
 	return status == "MANGA" or status == "LIBRARY"
+end
+
+local currentDownloadView -- forward declaration for rowHeight()
+local function rowHeight()
+	if status == "DOWNLOAD" and currentDownloadView and currentDownloadView() == "queue" then
+		return DL_QUEUE_ROW_H
+	end
+	return ROW_H
 end
 
 local mangaSelector =
@@ -77,7 +85,7 @@ local mangaSelector =
 )
 
 local function listCap()
-	return max(1, floor(slider.Y / ROW_H) + 1)
+	return max(1, floor(slider.Y / rowHeight()) + 1)
 end
 
 local parserSelector = Selector:new(-1, 1, -3, 3, listCap)
@@ -124,77 +132,28 @@ local function loadImageTask(manga, path)
 end
 
 local function loadMangaImage(manga)
-	if CustomCovers.hasCustomCover(manga) then
-		local customCoverPath = "ux0:data/anikio/cache/" .. Cache.getKey(manga) .. "/custom_cover.image"
-		if doesFileExist(customCoverPath) and (System.getPictureResolution(customCoverPath) or -1) > 0 then
-			loadImageTask(manga, customCoverPath)
-		else
-			if not Cache.isCached(manga) then
-				Cache.addManga(manga)
-			end
-			local cover = CustomCovers.getCustomCover(manga)
-			local cacheKey = Cache.getKey(manga)
-			local t = {}
-			if cover.Path then
-				copyFile(cover.Path:find("^...?0:") and cover.Path or ("ux0:data/anikio/" .. cover.Path), customCoverPath)
-				loadImageTask(manga, customCoverPath)
-			elseif cover.ParserID then
-				Threads.insertTask(manga, {
-					Type = "function",
-					OnComplete = function()
-						ParserManager.getPageImage(cover.ParserID, cover.Link, t)
-						while ParserManager.check(t) do
-							coroutine.yield(false)
-						end
-						Threads.insertTask(manga, {
-							Type = "FileDownload",
-							ImageFile = true,
-							Link = t.Link,
-							Path = customCoverPath,
-							OnComplete = function()
-								loadImageTask(manga, customCoverPath)
-							end
-						})
-					end
-				})
-			elseif cover.Link then
-				Threads.insertTask(manga, {
-					Type = "FileDownload",
-					ImageFile = true,
-					Link = cover.Link,
-					Path = customCoverPath,
-					OnComplete = function()
-						loadImageTask(manga, customCoverPath)
-					end
-				})
-			else
-				CustomCovers.setMangaCover(manga, nil)
-			end
-		end
+	local path = manga.Path or ("cache/" .. Cache.getKey(manga) .. "/cover.image")
+	local seen = Cache.TEMP_COVERS .. Cache.getKey(manga) .. ".image"
+	if path and doesFileExist("ux0:data/anikio/" .. path) and (System.getPictureResolution("ux0:data/anikio/" .. path) or -1) > 0 then
+		loadImageTask(manga, path)
+	elseif not Database.check(manga) and doesFileExist(seen) and (System.getPictureResolution(seen) or -1) > 0 then
+		-- downloaded earlier in this session (scrolled away and back): decode it from disk
+		loadImageTask(manga, seen)
 	else
-		local path = manga.Path or ("cache/" .. Cache.getKey(manga) .. "/cover.image")
-		local seen = Cache.TEMP_COVERS .. Cache.getKey(manga) .. ".image"
-		if path and doesFileExist("ux0:data/anikio/" .. path) and (System.getPictureResolution("ux0:data/anikio/" .. path) or -1) > 0 then
-			loadImageTask(manga, path)
-		elseif not Database.check(manga) and doesFileExist(seen) and (System.getPictureResolution(seen) or -1) > 0 then
-			-- downloaded earlier in this session (scrolled away and back): decode it from disk
-			loadImageTask(manga, seen)
-		else
-			if Database.check(manga) and not Cache.isCached(manga) then
-				Cache.addManga(manga)
-			end
-			Threads.addTask(manga, {
-				Type = "ImageDownload",
-				Link = manga.ImageLink,
-				Table = manga,
-				Index = "newImage",
-				OnFinalComplete = function()
-					setNewImage(manga)
-				end,
-				MaxHeight = MANGA_HEIGHT * 2,
-				Path = Cache.isCached(manga) and path or (Cache.TEMP_COVERS .. Cache.getKey(manga) .. ".image")
-			})
+		if Database.check(manga) and not Cache.isCached(manga) then
+			Cache.addManga(manga)
 		end
+		Threads.addTask(manga, {
+			Type = "ImageDownload",
+			Link = manga.ImageLink,
+			Table = manga,
+			Index = "newImage",
+			OnFinalComplete = function()
+				setNewImage(manga)
+			end,
+			MaxHeight = MANGA_HEIGHT * 2,
+			Path = Cache.isCached(manga) and path or (Cache.TEMP_COVERS .. Cache.getKey(manga) .. ".image")
+		})
 	end
 end
 Catalogs.loadMangaImage = loadMangaImage
@@ -303,51 +262,30 @@ local function selectSetting(index)
 		settingSelector:resetSelected()
 		slider.Y = 0
 		Settings.setTab(item)
-	elseif item then
-		if SettingsFunctions[item] then
-			if item == "ClearChapters" then
-				sure_clear_chapters = sure_clear_chapters + 1
-				if sure_clear_chapters == 2 then
-					SettingsFunctions[item]()
-					chaptersFolderSize = nil
-					sure_clear_chapters = 0
-				end
-			elseif item == "ClearLibrary" then
-				sure_clear_library = sure_clear_library + 1
-				if sure_clear_library == 2 then
-					SettingsFunctions[item]()
-					sure_clear_library = 0
-				end
-			elseif item == "ClearAllCache" then
-				sure_clear_all_cache = sure_clear_all_cache + 1
-				if sure_clear_all_cache == 2 then
-					cacheFolderSize = nil
-					SettingsFunctions[item]()
-					sure_clear_all_cache = 0
-				end
-			elseif item == "ClearCache" then
-				sure_clear_cache = sure_clear_cache + 1
-				if sure_clear_cache == 2 then
-					cacheFolderSize = nil
-					SettingsFunctions[item]()
-					sure_clear_cache = 0
-				end
-			else
+	elseif item and SettingsFunctions[item] then
+		local LS = Language[Settings.Language]
+		if item == "ClearChapters" then
+			Dialog.confirm(LS.SETTINGS.ClearChapters, L().CLEAR_CHAPTERS_Q or "Delete all downloaded episodes?", function()
 				SettingsFunctions[item]()
-				Settings.save()
-			end
-		end
-		if item ~= "ClearChapters" then
-			sure_clear_chapters = 0
-		end
-		if item ~= "ClearCache" then
-			sure_clear_cache = 0
-		end
-		if item ~= "ClearAllCache" then
-			sure_clear_all_cache = 0
-		end
-		if item ~= "ClearLibrary" then
-			sure_clear_library = 0
+				chaptersFolderSize = nil
+			end)
+		elseif item == "ClearLibrary" then
+			Dialog.confirm(LS.SETTINGS.ClearLibrary, L().CLEAR_LIBRARY_Q or "Remove every anime from your library?", function()
+				SettingsFunctions[item]()
+			end)
+		elseif item == "ClearAllCache" then
+			Dialog.confirm(LS.SETTINGS.ClearAllCache, L().CLEAR_CACHE_Q or "Delete cached covers, lists, and watch history?", function()
+				cacheFolderSize = nil
+				SettingsFunctions[item]()
+			end)
+		elseif item == "ClearCache" then
+			Dialog.confirm(LS.SETTINGS.ClearCache, L().CLEAR_CACHE_Q or "Delete cached data outside your library?", function()
+				cacheFolderSize = nil
+				SettingsFunctions[item]()
+			end)
+		else
+			SettingsFunctions[item]()
+			Settings.save()
 		end
 	end
 end
@@ -387,7 +325,7 @@ end
 local DL_VIEWS = {"queue", "done", "history"}
 local downloadView = nil -- nil: Queue while something downloads, Downloaded otherwise
 
-local function currentDownloadView()
+currentDownloadView = function()
 	return downloadView or (#ChapterSaver.getDownloadingList() > 0 and "queue" or "done")
 end
 
@@ -424,7 +362,7 @@ local function downloadChips()
 		if v == "queue" and n > 0 then
 			label = label .. " (" .. n .. ")"
 		end
-		local w = Font.getTextWidth(FONT16, label) + 24
+		local w = Font.getTextWidth(FONT16, label) + 32
 		chips[i] = {view = v, label = label, x0 = x, x1 = x + w}
 		x = x + w + 8
 	end
@@ -458,12 +396,17 @@ local function deleteDownloads(row)
 	end)
 end
 
----Start on a downloaded manga: its downloaded chapters, each can be deleted (the rest of the manga is kept)
+---Start on a downloaded anime: its downloaded episodes with quality & disk size, each deletable
 local function downloadedChaptersMenu(manga, selected)
 	local items = {}
 	for _, chapter in ipairs(Cache.loadChapters(manga, true) or {}) do
 		if ChapterSaver.check(chapter) then
-			items[#items + 1] = {label = chapter.Name or "?", sub = L().DL_TAP_DELETE, chapter = chapter}
+			local meta = ChapterSaver.getEpisodeMeta and ChapterSaver.getEpisodeMeta(chapter) or nil
+			local sub = L().DL_TAP_DELETE
+			if meta and (meta.sizeBytes or 0) > 0 then
+				sub = (meta.quality or "Offline") .. "  ·  " .. BytesToStr(meta.sizeBytes) .. "  ·  " .. L().DL_TAP_DELETE
+			end
+			items[#items + 1] = {label = chapter.Name or "?", sub = sub, chapter = chapter}
 		end
 	end
 	if #items == 0 then
@@ -478,15 +421,36 @@ local function downloadedChaptersMenu(manga, selected)
 	end, selected)
 end
 
+local function retryDownloadEntry(entry)
+	if not Threads.isOnline() then
+		Notifications.pushUnique(Language[Settings.Language].SETTINGS.NoConnection, nil, "warn")
+		return
+	end
+	local chapter, manga = DownloadHistory.findChapter and DownloadHistory.findChapter(entry) or nil
+	if not chapter or not manga then
+		Notifications.push(L().MANGA_NOT_FOUND, nil, "warn")
+		return
+	end
+	if ChapterSaver.check(chapter) then
+		Notifications.push(L().ALREADY_DOWNLOADED)
+	elseif not ChapterSaver.is_downloading(chapter) then
+		ChapterSaver.downloadChapter(chapter)
+		setDownloadView("queue")
+	end
+end
+
 ---Start on a Downloads row: what can be done with it
 local function downloadRowMenu(row)
 	local P = Language[Settings.Language].PANEL
 	if row.kind == "manga" then
 		Dialog.menu(row.manga.Name or "", {
+			{label = L().DETAILS, value = "details"},
 			{label = L().DL_CHAPTERS, value = "chapters"},
 			{label = P.DELETE, value = "delete", danger = true}
 		}, function(item)
-			if item.value == "chapters" then
+			if item.value == "details" then
+				Details.setManga(row.manga)
+			elseif item.value == "chapters" then
 				downloadedChaptersMenu(row.manga)
 			else
 				deleteDownloads(row)
@@ -495,12 +459,17 @@ local function downloadRowMenu(row)
 	elseif row.kind == "hist" then
 		local manga = DownloadHistory.findManga(row.entry)
 		local items = {}
+		if row.entry.status ~= "ok" and manga then
+			items[#items + 1] = {label = L().DL_RETRY or "Retry download", value = "retry"}
+		end
 		if manga then
 			items[#items + 1] = {label = L().DETAILS, value = "details"}
 		end
 		items[#items + 1] = {label = L().DL_REMOVE_ENTRY, value = "remove", danger = true}
 		Dialog.menu(row.entry.manga or "", items, function(item)
-			if item.value == "details" then
+			if item.value == "retry" then
+				retryDownloadEntry(row.entry)
+			elseif item.value == "details" then
 				Details.setManga(manga)
 			else
 				DownloadHistory.remove(row.index)
@@ -525,13 +494,20 @@ local function selectDownloadRow(row)
 		return
 	end
 	if row.kind == "task" then
-		ChapterSaver.stopByListItem(row.task)
+		local t = row.task
+		Dialog.confirm(L().DL_CANCEL_Q or "Cancel download?", (t.MangaName or "") .. " — " .. (t.ChapterName or ""), function()
+			ChapterSaver.stopByListItem(t)
+		end)
 	elseif row.kind == "manga" then
 		Details.setManga(row.manga)
 	elseif row.kind == "hist" then
-		local manga = DownloadHistory.findManga(row.entry)
-		if manga then
-			Details.setManga(manga)
+		if row.entry.status ~= "ok" and DownloadHistory.findManga(row.entry) then
+			downloadRowMenu(row)
+		else
+			local manga = DownloadHistory.findManga(row.entry)
+			if manga then
+				Details.setManga(manga)
+			end
 		end
 	end
 end
@@ -617,7 +593,40 @@ function Catalogs.libraryOptions()
 	end)
 end
 
----Resume reading the most recent chapter of `manga` straight from the grid
+local function categoryChipLayout()
+	local tabs = categoryTabs()
+	local items, total, sel = {}, 0, 1
+	for i, t in ipairs(tabs) do
+		local w = Font.getTextWidth(FONT16, t.name) + 32
+		items[i] = {tab = t, w = w}
+		total = total + w + 8
+		if t.id == currentCategory then
+			sel = i
+		end
+	end
+	local first = 1
+	if total - 8 > X1 - X0 then
+		local span = 0
+		for i = sel, 1, -1 do
+			span = span + items[i].w + (i < sel and 8 or 0)
+			if span > X1 - X0 then
+				break
+			end
+			first = i
+		end
+	end
+	local out, x = {}, X0
+	for i = first, #items do
+		if x + items[i].w > X1 then
+			break
+		end
+		out[#out + 1] = {tab = items[i].tab, x = x, w = items[i].w}
+		x = x + items[i].w + 8
+	end
+	return out
+end
+
+---Resume watching the most recent episode of `manga` straight from the grid
 local function continueReading(manga)
 	if not manga then
 		return
@@ -632,14 +641,15 @@ local function continueReading(manga)
 	local idx = 1
 	for i = 1, #chapters do
 		if chapters[i].Link:gsub("%p", "") == latest then
-			idx = Cache.getBookmark(chapters[i]) == true and min(i + 1, #chapters) or i
+			local epProg = Cache.getEpisodeProgress and Cache.getEpisodeProgress(chapters[i]) or nil
+			local done = Cache.getBookmark(chapters[i]) == true or (epProg and epProg.watched)
+			idx = done and min(i + 1, #chapters) or i
 			break
 		end
 	end
-	Catalogs.shrink()
-	Cache.makeHistory(manga)
-	Reader.load(chapters, idx)
-	AppMode = READER
+	if VideoPlayer and VideoPlayer.playEpisode then
+		VideoPlayer.playEpisode(chapters, idx, manga)
+	end
 end
 
 -------------------------------------------------------------------------------
@@ -732,8 +742,10 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 			end
 			setDownloadView(DL_VIEWS[i % #DL_VIEWS + 1])
 		elseif pressed(pad, oldpad, SCE_CTRL_TRIANGLE) then
-			if view == "queue" then
-				ChapterSaver.clearDownloadingList()
+			if view == "queue" and #ChapterSaver.getDownloadingList() > 0 then
+				Dialog.confirm(L().CANCEL_ALL or "Cancel all", L().DL_CANCEL_ALL_Q or "Stop all active and queued downloads?", function()
+					ChapterSaver.clearDownloadingList()
+				end)
 			elseif view == "history" then
 				clearHistory()
 			end
@@ -769,18 +781,15 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 			end
 			TOUCH_MODES.MODE = TOUCH_MODES.SLIDE
 		elseif status == "LIBRARY" and Catalogs.hasCategoryBar() and touch.y < top and touch.y > 52 then
-			-- tap on category chips
-			local x = X0
-			for _, tab in ipairs(categoryTabs()) do
-				local w = Font.getTextWidth(FONT16, tab.name) + 24
-				if touch.x >= x and touch.x <= x + w then
-					if tab.id ~= currentCategory then
-						currentCategory = tab.id
+			-- tap on category chips (scrolled layout)
+			for _, c in ipairs(categoryChipLayout()) do
+				if touch.x >= c.x and touch.x <= c.x + c.w then
+					if c.tab.id ~= currentCategory then
+						currentCategory = c.tab.id
 						cycleCategory(0)
 					end
 					break
 				end
-				x = x + w + 8
 			end
 			TOUCH_MODES.MODE = TOUCH_MODES.SLIDE
 		else
@@ -801,7 +810,7 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 					end
 				end
 			elseif oldtouch.x > X0 and oldtouch.x < X1 then
-				local id = floor((oldtouch.y - listTop() + slider.Y) / ROW_H) + 1
+				local id = floor((oldtouch.y - listTop() + slider.Y) / rowHeight()) + 1
 				if status == "CATALOGS" then
 					selectParser(id)
 				elseif status == "DOWNLOAD" then
@@ -832,7 +841,7 @@ function Catalogs.input(oldpad, pad, oldtouch, touch)
 		if abs(slider.V) > 0.1 or abs(slider.TouchY - touch.y) > 10 then
 			TOUCH_MODES.MODE = TOUCH_MODES.SLIDE
 		elseif not isGrid() and oldtouch.x and oldtouch.x > X0 and oldtouch.x < X1 and oldtouch.y > listTop() then
-			local id = floor((oldtouch.y - listTop() + slider.Y) / ROW_H) + 1
+			local id = floor((oldtouch.y - listTop() + slider.Y) / rowHeight()) + 1
 			local count = (status == "CATALOGS" and #parsersList) or (status == "DOWNLOAD" and #downloadRows()) or (status == "SETTINGS" and #Settings.list()) or (status == "IMPORT" and #Import.listDir()) or 0
 			if id >= 1 and id <= count then
 				newItemID = id
@@ -985,12 +994,13 @@ function Catalogs.update()
 			Panels["IMPORT"].Square = list[item] and Import.canImport(list[item]) and Language[Settings.Language].PANEL.IMPORT or nil
 			Panels["IMPORT"].Circle = Import.canBack() and Language[Settings.Language].PANEL.BACK or nil
 		end
+		local rh = rowHeight()
 		local viewH = 524 - listTop()
 		if item ~= 0 then
-			local target = (item - 0.5) * ROW_H - viewH / 2
+			local target = (item - 0.5) * rh - viewH / 2
 			slider.Y = slider.Y + (target - slider.Y) / 4
 		end
-		clampSlider(#list * ROW_H + (status == "SETTINGS" and Settings.getTab() == "About" and CREDITS_H + 24 or 0), viewH)
+		clampSlider(#list * rh + (status == "SETTINGS" and Settings.getTab() == "About" and CREDITS_H + 24 or 0), viewH)
 	end
 	Panel.set(Panels[status] or {})
 end
@@ -1008,41 +1018,36 @@ local function langName(code)
 	return P[code] or code or ""
 end
 
-local function drawRowBase(i, y, selected)
+local function drawRowBase(i, y, selected, h)
 	if selected or slider.ItemID == i then
-		UI.listHighlight(X0, y + 2, X1, y + ROW_H - 4, selected)
+		UI.listHighlight(X0, y + 2, X1, y + (h or ROW_H) - 4, selected)
 	end
 end
 
 ---Value shown on the right side / subtitle of a settings row
 local function settingInfo(task)
 	local LS = Language[Settings.Language]
-	local YORN = LS.YORN
 	local bool = {
 		ShowNSFW = Settings.NSFW, HideInOffline = Settings.HideInOffline, SkipFontLoading = Settings.SkipFontLoad,
-		DoubleTapReader = Settings.DoubleTapReader, RefreshLibAtStart = Settings.RefreshLibAtStart,
+		RefreshLibAtStart = Settings.RefreshLibAtStart,
 		SilentDownloads = Settings.SilentDownloads,
-		SkipCacheChapterChecking = Settings.SkipCacheChapterChecking, PressEdgesToChangePage = Settings.PressEdgesToChangePage,
 		LoadSummary = Settings.LoadSummary, AutoUpdateExtensions = Settings.AutoUpdateExtensions,
-		AutoDownloadNew = Settings.AutoDownloadNew, Incognito = Settings.Incognito, DataSaver = Settings.DataSaver,
+		AutoDownloadNew = Settings.AutoDownloadNew, Incognito = Settings.Incognito,
 		AutoPlayNext = Settings.AutoPlayNext ~= false,
-		ReaderPageNumber = Settings.ReaderPageNumber ~= false,
+		ShowPlayerStats = Settings.ShowPlayerStats == true,
 		CheckExtUpdatesAtStart = Settings.CheckExtUpdatesAtStart ~= false,
-		AppAutoUpdate = Settings.AppAutoUpdate ~= false
+		AppAutoUpdate = Settings.AppAutoUpdate ~= false,
+		ShowFPS = Settings.ShowFPS == true
 	}
 	if bool[task] ~= nil then
 		return nil, bool[task]
 	end
 	if task == "Language" then
 		return LanguageNames[Settings.Language][Settings.Language]
-	elseif task == "ReaderOrientation" then
-		return LS.READER[Settings.Orientation]
 	elseif task == "PreferredCatalogLanguage" then
 		return LS.PARSERS[Settings.ParserLanguage] or Settings.ParserLanguage
 	elseif task == "SourceLanguages" then
 		return Settings.sourceLanguagesText()
-	elseif task == "ZoomReader" then
-		return LS.READER[Settings.ZoomReader]
 	elseif task == "ChangeUI" then
 		return LS.THEME[Settings.Theme] or Settings.Theme
 	elseif task == "LibrarySorting" then
@@ -1052,56 +1057,45 @@ local function settingInfo(task)
 	elseif task == "ChapterSorting" then
 		return Settings.ChapterSorting
 	elseif task == "ConnectionTime" then
-		return tostring(Settings.ConnectionTime)
+		return tostring(Settings.ConnectionTime) .. "s"
 	elseif task == "Proxy" then
 		return Settings.UseProxy and (Settings.ProxyIP .. ":" .. Settings.ProxyPort) or L().OFF
-	elseif task == "LeftStickDeadZone" then
-		return tostring(Settings.LeftStickDeadZone)
-	elseif task == "LeftStickSensitivity" then
-		return tostring(Settings.LeftStickSensitivity)
-	elseif task == "RightStickDeadZone" then
-		return tostring(Settings.RightStickDeadZone)
-	elseif task == "RightStickSensitivity" then
-		return tostring(Settings.RightStickSensitivity)
-	elseif task == "ChangingPageButtons" then
-		return LS.PAGINGCONTROLS[Settings.ChangingPageButtons]
-	elseif task == "WebtoonLR" then
-		return (LS.WEBTOONLR or Language.English.WEBTOONLR)[Settings.WebtoonLR or "PAGE"]
 	elseif task == "ShowVersion" then
 		return Config.VERSION_NAME
 	elseif task == "CheckAppUpdate" then
 		return AppUpdate.status()
-	elseif task == "ReaderDirection" then
-		return LS.READER[Settings.ReaderDirection]
 	elseif task == "SwapXO" then
 		return LS.SETTINGS[Settings.KeyType]
 	elseif task == "SaveDataPath" then
-		return Settings.SaveDataPath
+		return Settings.SaveDataPath .. ":"
 	elseif task == "AutoBackup" then
 		local days = Settings.AutoBackup or 7
-		local modes = L().AUTO_BACKUP_MODES or Language.English.OTAKIO.AUTO_BACKUP_MODES
+		local modes = L().AUTO_BACKUP_MODES or (Language.English.ANIKIO or Language.English.OTAKIO).AUTO_BACKUP_MODES
 		return days == 0 and modes.Off or modes["D" .. days] or tostring(days)
 	elseif task == "ImageProxy" then
 		return L().PROXY_MODES[Settings.ImageProxy or "Auto"]
-	elseif task == "SaveImageFormat" then
-		local format = Settings.SaveImageFormat or "Original"
-		return format == "Original" and L().SAVE_FORMAT_ORIGINAL or format
 	elseif task == "UIFontSize" then
 		return L()["UI_TEXT_" .. string.upper(Settings.UIFontSize or "Normal")] or (Settings.UIFontSize or "Normal")
-	elseif task == "PreloadPages" then
-		return tostring(Settings.PreloadPages or 3)
 	elseif task == "MaxVideoHeight" then
 		return tostring(Settings.MaxVideoHeight or 720) .. "p"
 	elseif task == "SkipIntroSeconds" then
 		return "+" .. tostring(Settings.SkipIntroSeconds or 85) .. "s"
 	elseif task == "SeekStepSeconds" then
 		return tostring(Settings.SeekStepSeconds or 10) .. "s"
+	elseif task == "PlayerAspect" then
+		return Settings.PlayerAspect or "Fit"
+	elseif task == "SubSize" then
+		return Settings.SubSize or "Medium"
+	elseif task == "SubStyle" then
+		return Settings.SubStyle or "Box"
 	elseif task == "ExtensionRepos" then
 		local n = #Extensions.getRepos()
 		return string.format(n == 1 and L().N_REPO or L().N_REPOS, n)
 	elseif task == "MediaServers" then
 		local n = Servers and #Servers.getAll() or 0
 		return n == 1 and "1 server" or (tostring(n) .. " servers")
+	elseif task == "Trackers" then
+		return Trackers and Trackers.connectedSummary and Trackers.connectedSummary() or "Not connected"
 	elseif task == "EditCategories" then
 		local n = #Database.getCategories()
 		return string.format(n == 1 and L().N_CATEGORY or L().N_CATEGORIES, n)
@@ -1123,9 +1117,6 @@ local function settingInfo(task)
 				getDirectorySize("uma0:data/anikio/chapters")
 			end
 		end
-		if sure_clear_chapters > 0 then
-			return LS.SETTINGS.PressAgainToAccept, nil, COLOR_DANGER
-		end
 		return BytesToStr(chaptersFolderSize)
 	elseif task == "ClearAllCache" then
 		if cacheFolderSize == nil then
@@ -1142,14 +1133,7 @@ local function settingInfo(task)
 			end
 			getDirectorySize("ux0:data/anikio/cache")
 		end
-		if sure_clear_all_cache > 0 then
-			return LS.SETTINGS.PressAgainToAccept, nil, COLOR_DANGER
-		end
 		return BytesToStr(cacheFolderSize)
-	elseif task == "ClearLibrary" and sure_clear_library > 0 then
-		return LS.SETTINGS.PressAgainToAccept, nil, COLOR_DANGER
-	elseif task == "ClearCache" and sure_clear_cache > 0 then
-		return LS.SETTINGS.PressAgainToAccept, nil, COLOR_DANGER
 	end
 	return nil
 end
@@ -1193,17 +1177,20 @@ end
 ---Credits card under the About rows
 local function drawCredits(y)
 	local w = X1 - X0
+	if COLOR_DIVIDER then
+		UI.roundRect(X0 - 1, y - 1, X1 + 1, y + CREDITS_H + 1, 15, COLOR_DIVIDER)
+	end
 	UI.roundRect(X0, y, X1, y + CREDITS_H, 14, COLOR_SURFACE)
 	Font.print(BONT30, X0 + 24, y + 16, Config.APP_NAME, COLOR_ACCENT)
 	UI.text(FONT16, X0 + 24 + Font.getTextWidth(BONT30, Config.APP_NAME) + 12, y + 30, Config.VERSION_NAME, COLOR_SUBFONT)
 	UI.text(FONT16, X0 + 24, y + 58, L().ABOUT_TAGLINE, COLOR_FONT, w - 48)
 	Graphics.fillRect(X0 + 24, X1 - 24, y + 88, y + 89, COLOR_DIVIDER)
 	local sections = {
-		{L().CREDITS_AUTHOR, "Garryth69 · " .. L().CREDITS_AI},
-		{L().CREDITS_BASED_ON, "NOBORU — Creckeryop"},
-		{L().CREDITS_ENGINE, "lpp-vita (Rinnegatamante, Creckeryop) · VitaSDK · vita2d (xerpi)", "LuaJIT · curl · OpenSSL · libwebp"},
+		{L().CREDITS_AUTHOR, "basitalitech"},
+		{L().CREDITS_BASED_ON, "Otakio (Garryth69) · NOBORU (Creckeryop)"},
+		{L().CREDITS_ENGINE, "lpp-vita · FFmpeg-vita (SceVideodec / SceAudiodec) · VitaSDK · vita2d", "LuaJIT · curl · OpenSSL · libwebp"},
 		{L().CREDITS_SOURCES, L().CREDITS_SOURCES_TEXT},
-		{L().CREDITS_TRANSLATIONS, "SamuEDL (ES) · theHeroGAC, Rinnegatamante (IT) · Samilop Iter (FR)", "lukrynka (DE) · rutantan (PT-BR) · Creckeryop (RU) · " .. L().CREDITS_REVISED},
+		{L().CREDITS_TRANSLATIONS, "Community translations · " .. L().CREDITS_REVISED}
 	}
 	local ty = y + 100
 	for _, s in ipairs(sections) do
@@ -1248,6 +1235,9 @@ local function drawSources(item)
 			UI.icon(MiniStarIcon, w, y + 16, COLOR_ACCENT)
 			w = w + 22
 		end
+		if parser.ID and tostring(parser.ID):find("^SERVER_") then
+			w = w + UI.pill(w, y + 13, "SERVER", COLOR_ACCENT_SOFT, COLOR_ACCENT, FONT13) + 6
+		end
 		if parser.NSFW then
 			w = w + UI.tag(w, y + 13, "18+", COLOR_DANGER, COLOR_WHITE) + 6
 		end
@@ -1270,7 +1260,8 @@ local function drawImport(item)
 		local object = list[i]
 		local y = LIST_TOP + (i - 1) * ROW_H - slider.Y
 		drawRowBase(i, y, item == i)
-		local name = object.name
+		local isParent = object.name == "..."
+		local name = isParent and ("← " .. (L().DL_PARENT_FOLDER or "Parent folder")) or object.name
 		local color = COLOR_FONT
 		if not object.active then
 			if object.directory then
@@ -1280,13 +1271,82 @@ local function drawImport(item)
 				color = COLOR_SUBFONT
 			end
 		end
-		UI.text(FONT20, X0 + 20, y + 10, name, color, X1 - X0 - 120)
-		local textDis = object.name == "..." and LS.IMPORT.GOBACK or object.directory and (object.active and LS.IMPORT.FOLDER or LS.IMPORT.DRIVE .. ' "' .. object.name .. '"') or object.active and LS.IMPORT.FILE or LS.IMPORT.UNSUPFILE
-		UI.text(FONT16, X0 + 20, y + 40, textDis, COLOR_SUBFONT, X1 - X0 - 120)
-		if object.active and object.name ~= "..." then
-			UI.icon(ImportIcon, X1 - 48, y + 22, COLOR_ACCENT)
+		-- Leading type icon (folder / video)
+		local icon = object.directory and FolderIcon or (object.active and VideoIcon or nil)
+		local tx = X0 + 20
+		if icon and icon.e then
+			UI.icon(icon, X0 + 18, y + 22, object.directory and COLOR_ACCENT or (object.active and COLOR_FONT or COLOR_SUBFONT))
+			tx = X0 + 54
+		end
+		UI.text(FONT20, tx, y + 10, name, color, X1 - tx - 140)
+		local textDis = isParent and LS.IMPORT.GOBACK or object.directory and (object.active and LS.IMPORT.FOLDER or LS.IMPORT.DRIVE .. ' "' .. object.name .. '"') or object.active and LS.IMPORT.FILE or LS.IMPORT.UNSUPFILE
+		if not object.directory and object.size and object.size > 0 then
+			textDis = textDis .. "  ·  " .. BytesToStr(object.size)
+		end
+		UI.text(FONT16, tx, y + 40, textDis, COLOR_SUBFONT, X1 - tx - 180)
+		-- Format & sidecar subtitle badges on video rows
+		local rx = X1 - 56
+		if not object.directory and object.active then
+			if object.hasSubs then
+				local sw = Font.getTextWidth(FONT13, "SUB") + 16
+				rx = rx - sw
+				UI.pill(rx, y + 24, "SUB", COLOR_ACCENT_SOFT, COLOR_SUCCESS, FONT13)
+				rx = rx - 6
+			end
+			if object.ext and object.ext ~= "" then
+				local ew = Font.getTextWidth(FONT13, object.ext) + 16
+				rx = rx - ew
+				UI.pill(rx, y + 24, object.ext, COLOR_SURFACE2, COLOR_SUBFONT, FONT13)
+			end
+		end
+		if object.active and not isParent then
+			UI.icon(ImportIcon, X1 - 44, y + 22, COLOR_ACCENT)
 		end
 	end
+end
+
+local function formatSpeed(bps)
+	bps = tonumber(bps) or 0
+	if bps <= 0 then
+		return nil
+	end
+	if bps >= 1024 * 1024 then
+		return string.format("%.1f MB/s", bps / (1024 * 1024))
+	end
+	return string.format("%d KB/s", math.floor(bps / 1024))
+end
+
+local function formatDlTelemetry(task, isActive)
+	if task.stage == "subtitles" then
+		return L().DL_SUBTITLES or "Saving subtitles…"
+	end
+	if not isActive or task.stage == "queued" then
+		return L().QUEUED or "queued"
+	end
+	if task.stage == "resolving" then
+		return L().DL_RESOLVING or "Resolving stream…"
+	end
+	local parts = {}
+	if task.kind == "hls" and (task.segTotal or 0) > 0 then
+		parts[#parts + 1] = string.format(L().DL_SEGMENTS or "%d/%d seg", task.segDone or 0, task.segTotal)
+		if (task.bytesDone or 0) > 0 then
+			parts[#parts + 1] = BytesToStr(task.bytesDone)
+		end
+	elseif (task.bytesTotal or 0) > 0 then
+		parts[#parts + 1] = BytesToStr(task.bytesDone or 0) .. " / " .. BytesToStr(task.bytesTotal)
+	elseif (task.bytesDone or 0) > 0 then
+		parts[#parts + 1] = BytesToStr(task.bytesDone)
+	elseif (task.page_count or 0) > 0 then
+		parts[#parts + 1] = math.ceil(task.page or 0) .. "/" .. task.page_count
+	end
+	local spd = formatSpeed(task.speedBps)
+	if spd then
+		parts[#parts + 1] = spd
+	end
+	if task.etaSec and task.etaSec > 0 then
+		parts[#parts + 1] = string.format(L().DL_LEFT or "%s left", FormatDurationSec(task.etaSec))
+	end
+	return #parts > 0 and table.concat(parts, "  ·  ") or (L().PREPARING or "preparing…")
 end
 
 local function drawDownloads(item)
@@ -1302,28 +1362,36 @@ local function drawDownloads(item)
 		end
 		return
 	end
-	local first = max(1, floor(slider.Y / ROW_H) + 1)
-	for i = first, min(#list, first + 8) do
+	local rh = rowHeight()
+	local first = max(1, floor(slider.Y / rh) + 1)
+	for i = first, min(#list, first + 7) do
 		local row = list[i]
-		local y = listTop() + (i - 1) * ROW_H - slider.Y
+		local y = listTop() + (i - 1) * rh - slider.Y
 		if row.kind == "section" then
-			UI.text(BONT16, X0 + 20, y + ROW_H - 30, row.label, COLOR_ACCENT)
-			Graphics.fillRect(X0 + 20, X1 - 20, y + ROW_H - 6, y + ROW_H - 5, COLOR_DIVIDER)
+			UI.text(BONT16, X0 + 20, y + rh - 30, row.label, COLOR_ACCENT)
+			Graphics.fillRect(X0 + 20, X1 - 20, y + rh - 6, y + rh - 5, COLOR_DIVIDER)
 		elseif row.kind == "hist" then
-			drawRowBase(i, y, item == i)
+			drawRowBase(i, y, item == i, rh)
 			local e = row.entry
-			UI.text(FONT20, X0 + 20, y + 10, e.manga or "?", COLOR_FONT, X1 - X0 - 230)
-			UI.text(FONT16, X0 + 20, y + 40, e.chapter or "?", COLOR_SUBFONT, X1 - X0 - 230)
-			local label, color = L().DL_STATUS_OK, COLOR_SUCCESS
-			if e.status == "failed" then
-				label, color = L().DL_STATUS_FAILED, COLOR_DANGER
-			elseif e.status == "canceled" then
-				label, color = L().DL_STATUS_CANCELED, COLOR_SUBFONT
+			UI.text(FONT20, X0 + 20, y + 9, e.manga or "?", COLOR_FONT, X1 - X0 - 220)
+			local sub = e.chapter or "?"
+			if e.status == "failed" and e.err and e.err ~= "" then
+				sub = sub .. "  ·  " .. e.err
+			elseif e.status == "ok" and (e.sizeBytes or 0) > 0 then
+				sub = sub .. "  ·  " .. BytesToStr(e.sizeBytes)
 			end
-			UI.textRight(FONT16, X1 - 20, y + 12, label, color)
-			UI.textRight(FONT13, X1 - 20, y + 42, Clock.relative(e.t) or "", COLOR_SUBFONT)
+			UI.text(FONT16, X0 + 20, y + 39, sub, e.status == "failed" and COLOR_DANGER or COLOR_SUBFONT, X1 - X0 - 220)
+			local label, bg, fg = L().DL_STATUS_OK, COLOR_ACCENT_SOFT, COLOR_SUCCESS
+			if e.status == "failed" then
+				label, bg, fg = L().DL_STATUS_FAILED, WithAlpha(COLOR_DANGER, 55), COLOR_DANGER
+			elseif e.status == "canceled" then
+				label, bg, fg = L().DL_STATUS_CANCELED, COLOR_SURFACE2, COLOR_SUBFONT
+			end
+			local pw = Font.getTextWidth(FONT13, label) + 16
+			UI.pill(X1 - 18 - pw, y + 11, label, bg, fg, FONT13)
+			UI.textRight(FONT13, X1 - 18, y + 41, Clock.relative(e.t) or "", COLOR_SUBFONT)
 		elseif row.kind == "manga" then
-			drawRowBase(i, y, item == i)
+			drawRowBase(i, y, item == i, rh)
 			local m = row.manga
 			if not m.ImageDownload then
 				loadMangaImage(m)
@@ -1336,22 +1404,81 @@ local function drawDownloads(item)
 				UI.shimmer(X0 + 14, y + 4, X0 + 56, y + 68)
 			end
 			local parser = GetParserByID(m.ParserID)
-			UI.text(FONT20, X0 + 70, y + 10, m.Name or "?", COLOR_FONT, X1 - X0 - 250)
-			UI.text(FONT16, X0 + 70, y + 40, parser and parser.Name or m.ParserID or "", COLOR_SUBFONT, X1 - X0 - 250)
-			UI.textRight(FONT16, X1 - 20, y + 26, string.format(L().N_CHAPTERS, row.count), COLOR_SUCCESS)
+			local drv = ChapterSaver.getMangaDrive and ChapterSaver.getMangaDrive(m) or "ux0"
+			local diskSz = ChapterSaver.getMangaDiskSize and ChapterSaver.getMangaDiskSize(m) or 0
+			local rightStr = string.format(L().N_CHAPTERS, row.count) .. (diskSz > 0 and ("  ·  " .. BytesToStr(diskSz)) or "")
+			local rw = Font.getTextWidth(BONT16, rightStr)
+			UI.text(FONT20, X0 + 70, y + 10, m.Name or "?", COLOR_FONT, X1 - X0 - 110 - rw)
+			local srcName = parser and parser.Name or m.ParserID or ""
+			UI.text(FONT16, X0 + 70, y + 40, srcName, COLOR_SUBFONT, X1 - X0 - 190 - rw)
+			local dx = X0 + 70 + min(X1 - X0 - 190 - rw, Font.getTextWidth(FONT16, srcName)) + 10
+			UI.pill(dx, y + 41, drv .. ":", COLOR_SURFACE2, COLOR_SUBFONT, FONT13)
+			UI.textRight(BONT16, X1 - 18, y + 25, rightStr, COLOR_SUCCESS)
 		else
 			local task = row.task
-			drawRowBase(i, y, item == i)
-			UI.text(FONT20, X0 + 20, y + 6, task.MangaName, COLOR_FONT, X1 - X0 - 160)
-			UI.text(FONT16, X0 + 20, y + 32, task.ChapterName, COLOR_SUBFONT, X1 - X0 - 160)
-			local pageCount = task.page_count or 0
-			local pg = task.page or 0
-			if pageCount > 0 then
-				UI.progress(X0 + 20, y + 56, X1 - 120, 6, pg / pageCount)
-				UI.textRight(FONT16, X1 - 20, y + 46, math.ceil(pg) .. "/" .. pageCount, COLOR_SUBFONT)
-			else
-				UI.textRight(FONT16, X1 - 20, y + 46, i == 1 and L().PREPARING or L().QUEUED, COLOR_SUBFONT)
+			local isActive = (i == 1)
+			drawRowBase(i, y, item == i, rh)
+			-- Cover thumbnail on queue cards
+			local m = task.Manga
+			if m and not m.ImageDownload then
+				loadMangaImage(m)
+				m.ImageDownload = true
+				downloadThumbs[#downloadThumbs + 1] = m
 			end
+			local tx = X0 + 72
+			if m and m.Image and m.Image.e then
+				DrawDetailsManga(X0 + 14 + 23, y + 9 + 34, m, 69 / MANGA_HEIGHT)
+			else
+				UI.shimmer(X0 + 14, y + 9, X0 + 60, y + 78)
+			end
+
+			-- Top row: Anime title + right percentage / queue badge
+			local frac = task.progress or 0
+			if frac == 0 and (task.page_count or 0) > 0 then
+				frac = (task.page or 0) / task.page_count
+			end
+			local badgeText, badgeBg, badgeFg
+			if isActive and task.stage ~= "resolving" and task.stage ~= "queued" then
+				badgeText = math.floor(frac * 100 + 0.5) .. "%"
+				badgeBg, badgeFg = COLOR_ACCENT, COLOR_ON_ACCENT
+			elseif isActive then
+				badgeText = L().PREPARING or "preparing…"
+				badgeBg, badgeFg = COLOR_ACCENT_SOFT, COLOR_ACCENT
+			else
+				badgeText = "#" .. tostring(i)
+				badgeBg, badgeFg = COLOR_SURFACE2, COLOR_SUBFONT
+			end
+			local bw = Font.getTextWidth(FONT13, badgeText) + 16
+			UI.pill(X1 - 18 - bw, y + 8, badgeText, badgeBg, badgeFg, FONT13)
+			UI.text(BONT16, tx, y + 7, task.MangaName or "?", COLOR_FONT, X1 - tx - bw - 28)
+
+			-- Second row: Episode name + quality/format pill
+			local fmtParts = {}
+			if task.quality and task.quality ~= "" then
+				fmtParts[#fmtParts + 1] = task.quality
+			end
+			if task.kind and task.kind ~= "" then
+				fmtParts[#fmtParts + 1] = string.upper(task.kind)
+			end
+			local fmtStr = #fmtParts > 0 and table.concat(fmtParts, " · ") or nil
+			local fmtW = fmtStr and (Font.getTextWidth(FONT13, fmtStr) + 16) or 0
+			if fmtStr then
+				UI.pill(X1 - 18 - fmtW, y + 32, fmtStr, COLOR_SURFACE2, COLOR_SUBFONT, FONT13)
+			end
+			UI.text(FONT16, tx, y + 31, task.ChapterName or "?", COLOR_SUBFONT, X1 - tx - fmtW - 28)
+
+			-- Third row: Rounded download bar (indeterminate while resolving, determinate while downloading)
+			local barY = y + 57
+			if isActive and task.stage == "resolving" then
+				UI.progressIndeterminate(tx, barY, X1 - 18, 7, COLOR_SURFACE2, COLOR_ACCENT)
+			elseif not isActive or task.stage == "queued" then
+				UI.progress(tx, barY, X1 - 18, 7, 0, COLOR_SURFACE2, COLOR_SUBFONT)
+			else
+				UI.progress(tx, barY, X1 - 18, 7, frac, COLOR_SURFACE2, task.stage == "subtitles" and COLOR_SUCCESS or COLOR_ACCENT)
+			end
+
+			-- Fourth row: Rich live telemetry (segments / MB / speed / ETA)
+			UI.text(FONT13, tx, y + 67, formatDlTelemetry(task, isActive), COLOR_SUBFONT, X1 - tx - 24)
 		end
 	end
 end
@@ -1414,10 +1541,30 @@ local function drawGrid()
 	UI.scrollbar(X1 + 6, top, 520, slider.Y, ceil(#currentMangaList / COLS) * PITCH_Y, 524 - top)
 end
 
+local function cachedFreeSpaceLabel()
+	local drv = Settings.getSaveDrivePath()
+	local nowT = UI.time or 0
+	if freeSpaceCache.drive ~= drv or nowT - freeSpaceCache.t > 3000 or not freeSpaceCache.text then
+		local bytes = getFreeSpace and getFreeSpace(drv .. ":") or 0
+		freeSpaceCache.drive = drv
+		freeSpaceCache.t = nowT
+		freeSpaceCache.text = string.format(L().DL_FREE_SPACE or "%s: %s free", drv, BytesToStr(bytes))
+		if bytes < 100 * 1024 * 1024 then
+			freeSpaceCache.color = COLOR_DANGER
+		elseif bytes < 500 * 1024 * 1024 then
+			freeSpaceCache.color = COLOR_WARNING
+		else
+			freeSpaceCache.color = COLOR_SUBFONT
+		end
+	end
+	return freeSpaceCache.text, freeSpaceCache.color
+end
+
 local function drawHeader()
 	local LS = Language[Settings.Language]
+	local headerH = isGrid() and gridTop() - 6 or listTop() - 4
 	if status == "LIBRARY" then
-		UI.header(L().LIBRARY, Database.count() > 0 and tostring(Database.count()) or nil)
+		UI.header(L().LIBRARY, Database.count() > 0 and tostring(Database.count()) or nil, nil, headerH - 1)
 		if LibraryRefresh.current then
 			local text = string.format(L().REFRESHING, LibraryRefresh.current, LibraryRefresh.total)
 			UI.textRight(FONT16, X1 - 30, 22, text, COLOR_SUBFONT)
@@ -1425,13 +1572,13 @@ local function drawHeader()
 		end
 		local filter = Settings.LibraryFilter or "All"
 		if filter ~= "All" and not LibraryRefresh.current then
-			UI.textRight(FONT16, X1, 22, L().FILTER .. ": " .. (L().FILTER_NAMES[filter] or filter), COLOR_ACCENT)
+			local txt = L().FILTER .. ": " .. (L().FILTER_NAMES[filter] or filter)
+			local pw = Font.getTextWidth(FONT13, txt) + 16
+			UI.pill(X1 - pw, 20, txt, COLOR_ACCENT_SOFT, COLOR_ACCENT, FONT13)
 		end
 		if Catalogs.hasCategoryBar() then
-			-- background behind chips so the grid scrolls under them
-			local x = X0
-			for _, tab in ipairs(categoryTabs()) do
-				x = x + UI.chip(x, 58, tab.name, tab.id == currentCategory) + 8
+			for _, c in ipairs(categoryChipLayout()) do
+				UI.chip(c.x, 58, c.tab.name, c.tab.id == currentCategory)
 			end
 		end
 	elseif status == "MANGA" then
@@ -1440,11 +1587,16 @@ local function drawHeader()
 		if mode == "Search" then
 			sub = sub .. ' "' .. Engines.decodeSearch(CatalogModes.getSearchData() or "") .. '"'
 		end
-		UI.header(currentParser and currentParser.Name or "", sub)
+		UI.header(currentParser and currentParser.Name or "", sub, nil, headerH - 1)
 	elseif status == "CATALOGS" then
-		UI.header(L().BROWSE, LS.PARSERS[Settings.ParserLanguage] or Settings.ParserLanguage)
+		UI.header(L().BROWSE, LS.PARSERS[Settings.ParserLanguage] or Settings.ParserLanguage, nil, headerH - 1)
 	elseif status == "DOWNLOAD" then
-		UI.header(L().DOWNLOADS)
+		UI.header(L().DOWNLOADS, nil, nil, headerH - 1)
+		local fsText, fsCol = cachedFreeSpaceLabel()
+		if fsText then
+			local pw = Font.getTextWidth(FONT13, fsText) + 18
+			UI.pill(X1 - pw, 20, fsText, COLOR_SURFACE2, fsCol, FONT13)
+		end
 		local view = currentDownloadView()
 		for _, chip in ipairs(downloadChips()) do
 			UI.chip(chip.x0, 58, chip.label, chip.view == view)
@@ -1452,12 +1604,12 @@ local function drawHeader()
 	elseif status == "SETTINGS" then
 		local tab = Settings.getTab()
 		if Settings.inTab() then
-			UI.header(LS.SETTINGS[tab] or tab)
+			UI.header(LS.SETTINGS[tab] or tab, nil, nil, headerH - 1)
 		else
-			UI.header(L().MORE)
+			UI.header(L().MORE, nil, nil, headerH - 1)
 		end
 	elseif status == "IMPORT" then
-		UI.header(L().IMPORT, Import.getCurrentPathLabel and Import.getCurrentPathLabel() or nil)
+		UI.header(L().IMPORT, Import.getCurrentPathLabel and Import.getCurrentPathLabel() or nil, nil, headerH - 1)
 	end
 end
 
@@ -1465,7 +1617,8 @@ function Catalogs.draw()
 	Graphics.fillRect(Config.RAIL_WIDTH, 960, 0, 544, COLOR_BACK)
 	if status == "SETTINGS" then
 		drawSettings(settingSelector:getSelected())
-		UI.scrollbar(X1 + 6, LIST_TOP, 520, slider.Y, #Settings.list() * ROW_H, 524 - LIST_TOP)
+		local contentH = #Settings.list() * ROW_H + (Settings.inTab() and Settings.getTab() == "About" and (CREDITS_H + 24) or 0)
+		UI.scrollbar(X1 + 6, LIST_TOP, 520, slider.Y, contentH, 524 - LIST_TOP)
 		if Settings.inTab() and Settings.getTab() == "About" then
 			drawCredits(LIST_TOP + #Settings.list() * ROW_H - slider.Y + 12)
 		end
@@ -1477,6 +1630,7 @@ function Catalogs.draw()
 		UI.scrollbar(X1 + 6, LIST_TOP, 520, slider.Y, #Import.listDir() * ROW_H, 524 - LIST_TOP)
 	elseif status == "DOWNLOAD" then
 		drawDownloads(downloadSelector:getSelected())
+		UI.scrollbar(X1 + 6, listTop(), 520, slider.Y, #downloadRows() * rowHeight(), 524 - listTop())
 	elseif isGrid() then
 		drawGrid()
 	end
@@ -1529,11 +1683,8 @@ function Catalogs.setStatus(newStatus)
 	downloadedCache = nil
 	chaptersFolderSize = nil
 	cacheFolderSize = nil
-	sure_clear_library = 0
-	sure_clear_chapters = 0
-	sure_clear_cache = 0
+	freeSpaceCache.t = -99999
 	manga_load_status = 0
-	sure_clear_all_cache = 0
 	smile = smilesList[math.random(1, #smilesList)]
 	Catalogs.terminate()
 end

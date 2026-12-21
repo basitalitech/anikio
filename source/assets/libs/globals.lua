@@ -82,6 +82,7 @@ Font.setPixelSizes(BONT30, 34)
 -- (side bar, button hints: FONT13, laid out in fixed widths) keep their size
 local UI_TEXT_STEP = {Normal = 0, Large = 2, Larger = 4}
 UI_TEXT_SIZES = {"Normal", "Large", "Larger"}
+UI_FONT_VERSION = 1
 local uiTextSize = "Normal"
 function ApplyUIFontSize(size)
 	size = UI_TEXT_STEP[size] and size or "Normal"
@@ -89,6 +90,7 @@ function ApplyUIFontSize(size)
 		return
 	end
 	uiTextSize = size
+	UI_FONT_VERSION = UI_FONT_VERSION + 1
 	local d = UI_TEXT_STEP[size]
 	Font.setPixelSizes(FONT16, 20 + d)
 	Font.setPixelSizes(BONT16, 20 + d)
@@ -153,10 +155,6 @@ if not doesDirExist("ux0:data/anikio/chapters") then
 	createDirectory("ux0:data/anikio/chapters")
 end
 
-if not doesDirExist("ux0:data/anikio/pictures") then
-	createDirectory("ux0:data/anikio/pictures")
-end
-
 if not doesDirExist("ux0:data/anikio/cache") then
 	createDirectory("ux0:data/anikio/cache")
 end
@@ -169,10 +167,6 @@ if not doesDirExist("ux0:data/anikio/temp") then
 	createDirectory("ux0:data/anikio/temp")
 end
 
-if not doesDirExist("ux0:data/anikio/cusettings") then
-	createDirectory("ux0:data/anikio/cusettings")
-end
-
 if not doesDirExist("ux0:data/anikio/extensions") then
 	createDirectory("ux0:data/anikio/extensions")
 end
@@ -181,17 +175,13 @@ if not doesDirExist("ux0:data/anikio/backups") then
 	createDirectory("ux0:data/anikio/backups")
 end
 
--- catalog covers of manga not in the cache (reused by Cache.addManga); stale ones go away at every start
+-- catalog covers of anime not in the cache (reused by Cache.addManga); stale ones go away at every start
 if doesDirExist("ux0:data/anikio/temp/covers") then
 	RemoveDirectory("ux0:data/anikio/temp/covers")
 end
 createDirectory("ux0:data/anikio/temp/covers")
 
-if not doesDirExist("ux0:data/anikio/temp/prefetch") then
-	createDirectory("ux0:data/anikio/temp/prefetch")
-end
-
--- leftovers of the old in-browser login page
+-- leftovers of older builds
 if doesFileExist("ux0:data/anikio/temp/auth.html") then
 	deleteFile("ux0:data/anikio/temp/auth.html")
 end
@@ -216,10 +206,6 @@ if doesDirExist("uma0:") then
 	if not doesDirExist("uma0:data/anikio/import") then
 		createDirectory("uma0:data/anikio/import")
 	end
-
-	if not doesDirExist("uma0:data/anikio/pictures") then
-		createDirectory("uma0:data/anikio/pictures")
-	end
 end
 
 local openFile, closeFile, readFile, sizeFile, writeFile = System.openFile, System.closeFile, System.readFile, System.sizeFile, System.writeFile
@@ -242,20 +228,41 @@ CopyFile = copyFile
 
 
 function BytesToStr(bytes)
-	local str = "Bytes"
-	if bytes > 1024 then
+	bytes = tonumber(bytes) or 0
+	local str = "B"
+	if bytes >= 1024 then
 		bytes = bytes / 1024
 		str = "KB"
-		if bytes > 1024 then
+		if bytes >= 1024 then
 			bytes = bytes / 1024
 			str = "MB"
-			if bytes > 1024 then
+			if bytes >= 1024 then
 				bytes = bytes / 1024
 				str = "GB"
 			end
 		end
 	end
-	return string.format("%.2f %s", bytes, str)
+	if str == "B" then
+		return string.format("%d %s", math.floor(bytes), str)
+	end
+	return string.format("%.1f %s", bytes, str)
+end
+
+---Formats seconds into mm:ss or h:mm:ss
+function FormatDurationSec(sec)
+	sec = math.max(0, math.floor(tonumber(sec) or 0))
+	local h = math.floor(sec / 3600)
+	local m = math.floor((sec % 3600) / 60)
+	local s = sec % 60
+	if h > 0 then
+		return string.format("%d:%02d:%02d", h, m, s)
+	end
+	return string.format("%02d:%02d", m, s)
+end
+
+---Formats milliseconds into mm:ss or h:mm:ss
+function FormatDurationMs(ms)
+	return FormatDurationSec(math.floor(math.max(0, tonumber(ms) or 0) / 1000))
 end
 
 ---@param Name string
@@ -263,7 +270,7 @@ end
 ---@param ImageLink string
 ---@param ParserID integer
 ---@param RawLink string
----Creates `Manga-Info` table
+---Creates an anime entry table (kept as CreateManga for extension compatibility; aliased as CreateAnime)
 function CreateManga(Name, Link, ImageLink, ParserID, RawLink, BrowserLink)
 	if Name and Link and ImageLink and ParserID then
 		return {
@@ -279,6 +286,7 @@ function CreateManga(Name, Link, ImageLink, ParserID, RawLink, BrowserLink)
 		return nil
 	end
 end
+CreateAnime = CreateManga
 
 local CJK = {
 	{"　", "〿"}, -- CJK punctuation (、。「」)
@@ -312,24 +320,24 @@ end
 local isCJK = IsCJK
 
 local function drawMangaName(Manga)
-	Manga.PrintName = {}
-	local width = Font.getTextWidth(FONT16, Manga.Name)
-	if width < MANGA_WIDTH - 20 then
+	Manga.PrintName = {v = UI_FONT_VERSION}
+	local width = Font.getTextWidth(BONT16, Manga.Name)
+	if width < MANGA_WIDTH - 16 then
 		Manga.PrintName.s = Manga.Name
 	else
 		local f, s = {}, {}
 		local tf = false
 		for c in it_utf8(Manga.Name) do
-			if tf and Font.getTextWidth(FONT16, table.concat(s)) > MANGA_WIDTH - 40 then
+			if tf and Font.getTextWidth(BONT16, table.concat(s)) > MANGA_WIDTH - 34 then
 				s[#s] = "…"
-				if Font.getTextWidth(FONT16, table.concat(s)) > MANGA_WIDTH - 40 then
+				if Font.getTextWidth(BONT16, table.concat(s)) > MANGA_WIDTH - 34 then
 					s[#s] = nil
 					s[#s] = "…"
 				end
 				break
 			elseif tf then
 				s[#s + 1] = c
-			elseif not tf and Font.getTextWidth(FONT16, table.concat(f)) > MANGA_WIDTH - 30 then
+			elseif not tf and Font.getTextWidth(BONT16, table.concat(f)) > MANGA_WIDTH - 24 then
 				if isCJK(f[#f]) then
 					s[#s + 1] = f[#f]
 					f[#f] = nil
@@ -402,20 +410,23 @@ function DrawManga(x, y, Manga)
 		UI.shimmer(x0, y0, x1, y1)
 	end
 	Graphics.drawScaleImage(x0, y1 - 110, LUA_GRADIENT.e, MANGA_WIDTH, 1)
+	if COLOR_DIVIDER then
+		Graphics.fillEmptyRect(x0, x1, y0, y1, WithAlpha(COLOR_DIVIDER, 170))
+	end
 	if Manga.Name then
-		if not Manga.PrintName then
+		if not Manga.PrintName or Manga.PrintName.v ~= UI_FONT_VERSION then
 			pcall(drawMangaName, Manga)
 		else
 			local shadow = ColorA(0, 0, 0, 160)
 			if Manga.PrintName.f and Manga.PrintName.f ~= "" then
-				if y1 - 45 < 544 and y1 - 45 > -16 then
-					Font.print(BONT16, x0 + 9, y1 - 44, Manga.PrintName.f, shadow)
-					Font.print(BONT16, x0 + 8, y1 - 45, Manga.PrintName.f, COLOR_WHITE)
+				if y1 - 47 < 544 and y1 - 47 > -16 then
+					Font.print(BONT16, x0 + 11, y1 - 46, Manga.PrintName.f, shadow)
+					Font.print(BONT16, x0 + 10, y1 - 47, Manga.PrintName.f, COLOR_WHITE)
 				end
 			end
-			if y1 - 25 < 544 and y1 - 25 > -16 then
-				Font.print(BONT16, x0 + 9, y1 - 24, Manga.PrintName.s, shadow)
-				Font.print(BONT16, x0 + 8, y1 - 25, Manga.PrintName.s, COLOR_WHITE)
+			if y1 - 27 < 544 and y1 - 27 > -16 then
+				Font.print(BONT16, x0 + 11, y1 - 26, Manga.PrintName.s, shadow)
+				Font.print(BONT16, x0 + 10, y1 - 27, Manga.PrintName.s, COLOR_WHITE)
 			end
 		end
 	end

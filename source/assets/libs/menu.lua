@@ -23,6 +23,9 @@ HideIcon = Image:new(Graphics.loadImage("app0:assets/icons/hide.png"))
 
 DownloadIcon = Image:new(Graphics.loadImage("app0:assets/icons/download.png"))
 OptionsIcon = Image:new(Graphics.loadImage("app0:assets/icons/options.png"))
+CheckIcon = Image:new(Graphics.loadImage("app0:assets/icons/check.png"))
+VideoIcon = Image:new(Graphics.loadImage("app0:assets/icons/video.png"))
+FolderIcon = Image:new(Graphics.loadImage("app0:assets/icons/folder.png"))
 
 local NAV = {
 	{mode = "LIBRARY", icon = "nav_library", label = "LIBRARY"},
@@ -45,7 +48,7 @@ end
 NAV_INDEX.GLOBALSEARCH = NAV_INDEX.CATALOGS
 NAV_INDEX.MANGA = NAV_INDEX.CATALOGS
 
-local ITEM_H = 63
+local ITEM_H = 62
 local RAIL_TOP = 4
 local RAIL_W = Config.RAIL_WIDTH
 
@@ -142,26 +145,38 @@ local function badgeFor(item)
 end
 
 local function drawRail()
-	local O = Language[Settings.Language].OTAKIO
+	local LS = Language[Settings.Language]
+	local O = LS.ANIKIO or LS.OTAKIO
 	Graphics.fillRect(0, RAIL_W, 0, 544, COLOR_RAIL)
 	-- sliding selection pill
 	local cx = RAIL_W / 2
 	UI.roundRect(cx - 28, pillY + 6, cx + 28, pillY + 38, 16, COLOR_ACCENT_SOFT)
 	local current = NAV_INDEX[mode] or 1
+	local dlOverall = ChapterSaver and ChapterSaver.getOverallProgress and ChapterSaver.getOverallProgress() or nil
 	for i, item in ipairs(NAV) do
 		local y = RAIL_TOP + (i - 1) * ITEM_H
 		local active = i == current
 		UI.icon(item.image, cx - 14, y + 8, active and COLOR_ACCENT or COLOR_SUBFONT)
 		local label = O.NAV[item.label] or item.label
-		UI.textCenter(FONT13, cx, y + 42, label, active and COLOR_FONT or COLOR_SUBFONT, RAIL_W - 6)
+		UI.textCenter(FONT13, cx, y + 41, label, active and COLOR_FONT or COLOR_SUBFONT, RAIL_W - 6)
 		local b = badgeFor(item)
 		if b > 0 then
 			local bg = item.mode == "DOWNLOAD" and COLOR_ACCENT or COLOR_DANGER
-			UI.badge(cx + 18, y + 10, b, bg, COLOR_WHITE)
+			local fg = item.mode == "DOWNLOAD" and COLOR_ON_ACCENT or COLOR_WHITE
+			UI.badge(cx + 18, y + 10, b, bg, fg)
+		end
+		-- Live micro progress bar under Downloads nav item while downloading in background
+		if item.mode == "DOWNLOAD" and dlOverall and dlOverall.count > 0 then
+			if dlOverall.progress and dlOverall.progress > 0 then
+				UI.progress(14, y + 57, RAIL_W - 14, 3, dlOverall.progress, COLOR_SURFACE2, COLOR_ACCENT)
+			else
+				UI.progressIndeterminate(14, y + 57, RAIL_W - 14, 3, COLOR_SURFACE2, COLOR_ACCENT)
+			end
 		end
 	end
 	if Settings.Incognito then
-		UI.roundRect(4, 530, RAIL_W - 4, 543, 6, COLOR_SURFACE2)
+		UI.roundRect(10, 503, RAIL_W - 10, 520, 8, COLOR_ACCENT_SOFT)
+		UI.textCenter(FONT13, cx, 503, "INC", COLOR_ACCENT, RAIL_W - 20)
 	end
 	Graphics.fillRect(RAIL_W - 1, RAIL_W, 0, 544, COLOR_DIVIDER)
 end

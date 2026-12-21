@@ -181,34 +181,6 @@ function Cache.getBookmark(chapter)
 	return bookmarks[mangaKey] and bookmarks[mangaKey][chapterKey]
 end
 
----Webtoon mode: where the view stood in `chapter` (`page`, `frac` = offset into that page / its height) and the
----title's zoom. Kept in memory with the bookmarks and written with the next Cache.setBookmark
-function Cache.setWebtoonSpot(chapter, page, frac, zoom)
-	if Settings.Incognito then
-		return
-	end
-	local mangaKey = getKey(chapter.Manga)
-	bookmarks[mangaKey] = bookmarks[mangaKey] or {}
-	bookmarks[mangaKey].WtSpot = {Key = (chapter.Link:gsub("%p", "")), Page = page, Frac = frac}
-	bookmarks[mangaKey].WtZoom = zoom
-end
-
----@return integer|nil page, number|nil frac where the view stood in `chapter` (if it is the last one read in webtoon mode)
-function Cache.getWebtoonSpot(chapter)
-	local b = bookmarks[getKey(chapter.Manga)]
-	local spot = b and b.WtSpot
-	if type(spot) == "table" and spot.Key == (chapter.Link:gsub("%p", "")) then
-		return tonumber(spot.Page), tonumber(spot.Frac)
-	end
-	return nil
-end
-
----@return number|nil the webtoon zoom last used for `manga`
-function Cache.getWebtoonZoom(manga)
-	local b = bookmarks[getKey(manga)]
-	return b and tonumber(b.WtZoom)
-end
-
 ---Saves exact episode playback progress (ms) and watched flag (`>= 85%`) for Anikio.
 ---@param episode table
 ---@param positionMs number
@@ -566,23 +538,8 @@ function Cache.load()
 			local i = 1
 			for k, v in pairs(newData) do
 				local path = "ux0:data/anikio/cache/" .. k
-				coroutine.yield("Cache: Checking " .. path, i / count)
-				if not Settings.SkipCacheChapterChecking then
-					if doesDirExist(path) then
-						if doesFileExist("ux0:data/anikio/" .. v.Path) then
-							coroutine.yield("Cache: Checking ux0:data/anikio/" .. v.Path, i / count)
-							local imageSize = System.getPictureResolution("ux0:data/anikio/" .. v.Path)
-							if not imageSize or imageSize <= 0 then
-								deleteFile("ux0:data/anikio/" .. v.Path)
-							end
-						end
-						data[k] = v
-					else
-						Notifications.push("cache_error\n" .. k)
-					end
-				else
-					data[k] = v
-				end
+				coroutine.yield("Loading cache", i / count)
+				data[k] = v
 				i = i + 1
 			end
 		end

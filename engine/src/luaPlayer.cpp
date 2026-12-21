@@ -17,6 +17,7 @@
 #include <psp2/audioout.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/power.h>
 #include <psp2/sysmodule.h>
 #include <vita2d.h>
 
@@ -89,6 +90,8 @@ struct PlayerContext {
     std::atomic<bool> stopRequested{false};
     std::atomic<bool> paused{false};
     std::atomic<bool> demuxEof{false};
+    std::atomic<bool> audioThreadRunning{false};
+    std::atomic<bool> resumedFromSleep{false};
     std::atomic<int> seekSerial{0};
     std::atomic<int64_t> seekTargetMs{-1};
     std::atomic<int64_t> positionMs{0};
@@ -144,6 +147,23 @@ struct PlayerContext {
 };
 
 static PlayerContext g_player;
+static SceUID g_powerCbId = -1;
+
+static int powerCallback(int /*notifyId*/, int /*notifyCount*/, int powerInfo, void * /*common*/) {
+    if (powerInfo & SCE_POWER_CB_APP_SUSPEND) {
+        PlayerState st = g_player.state.load();
+        if (st == PlayerState::PLAYING || st == PlayerState::BUFFERING) {
+            g_player.paused = true;
+            g_player.state = PlayerState::PAUSED;
+        }
+    } else if (powerInfo & SCE_POWER_CB_APP_RESUMING) {
+        PlayerState st = g_player.state.load();
+        if (st != PlayerState::IDLE && st != PlayerState::ENDED) {
+            g_player.resumedFromSleep = true;
+        }
+    }
+    return 0;
+}
 
 static const char *stateToString(PlayerState st) {
     switch (st) {
@@ -211,7 +231,12 @@ static int audioDecodeWorker(SceSize /*args*/, void * /*argp*/) {
     if (!aCtx) return 0;
 
     int port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, AUDIO_SAMPLES, 48000, SCE_AUDIO_OUT_MODE_STEREO);
-    if (port < 0) return 0;
+    if (port < 0) {
+        g_player.audioThreadRunning = false;
+        g_player.audioPkts.clear();
+        return 0;
+    }
+    g_player.audioThreadRunning = true;
 
     SwrContext *swr = swr_alloc_set_opts(nullptr, AV_CH_LAYOUT_STEREO, AV_SAMPLE_FMT_S16, 48000,
         aCtx->channel_layout ? aCtx->channel_layout : av_get_default_channel_layout(aCtx->channels),
@@ -303,6 +328,7 @@ static int audioDecodeWorker(SceSize /*args*/, void * /*argp*/) {
     av_frame_free(&frame);
     if (swr) swr_free(&swr);
     sceAudioOutReleasePort(port);
+    g_player.audioThreadRunning = false;
     return 0;
 }
 
@@ -635,13 +661,20 @@ static int demuxWorker(SceSize /*args*/, void * /*argp*/) {
 
     g_player.state = PlayerState::BUFFERING;
 
+    g_player.audioThreadRunning = false;
     // Launch dedicated video & audio decode threads on separate Vita CPU cores
     g_player.videoThread = sceKernelCreateThread("anikio_video", videoDecodeWorker, 0x10000100, 0x40000, 0, 0, nullptr);
     if (g_player.videoThread >= 0) sceKernelStartThread(g_player.videoThread, 0, nullptr);
     if (aCtx) {
         g_player.audioThread = sceKernelCreateThread("anikio_audio", audioDecodeWorker, 0x100000F0, 0x20000, 0, 0, nullptr);
-        if (g_player.audioThread >= 0) sceKernelStartThread(g_player.audioThread, 0, nullptr);
+        if (g_player.audioThread >= 0) {
+            g_player.audioThreadRunning = true;
+            sceKernelStartThread(g_player.audioThread, 0, nullptr);
+        }
     }
+
+    int consecutiveReadErrors = 0;
+    uint64_t readErrorStartUs = 0;
 
     while (!g_player.stopRequested.load()) {
         tickPowerKeepAwakeIfActive();
@@ -675,7 +708,8 @@ static int demuxWorker(SceSize /*args*/, void * /*argp*/) {
         }
 
         // Throttle demuxing when packet queues are comfortably full
-        if (g_player.videoPkts.size() >= MAX_VIDEO_PKTS || g_player.audioPkts.size() >= MAX_AUDIO_PKTS) {
+        bool audioFull = g_player.audioThreadRunning.load() && g_player.audioPkts.size() >= MAX_AUDIO_PKTS;
+        if (g_player.videoPkts.size() >= MAX_VIDEO_PKTS || audioFull) {
             sceKernelDelayThread(10000);
             continue;
         }
@@ -684,15 +718,36 @@ static int demuxWorker(SceSize /*args*/, void * /*argp*/) {
         ret = av_read_frame(fmtCtx, pkt);
         if (ret == AVERROR_EOF) {
             av_packet_free(&pkt);
+            consecutiveReadErrors = 0;
+            readErrorStartUs = 0;
             g_player.demuxEof = true;
             sceKernelDelayThread(20000);
             continue;
         }
         if (ret < 0) {
             av_packet_free(&pkt);
-            sceKernelDelayThread(5000);
+            if (g_player.stopRequested.load()) break;
+            uint64_t nowUs = sceKernelGetProcessTimeWide();
+            if (consecutiveReadErrors == 0) {
+                readErrorStartUs = nowUs;
+            }
+            ++consecutiveReadErrors;
+            if (!g_player.paused.load() && g_player.videoPkts.size() == 0 && g_player.state.load() == PlayerState::PLAYING) {
+                g_player.state = PlayerState::BUFFERING;
+            }
+            if (consecutiveReadErrors >= 30 && (nowUs - readErrorStartUs) >= 8000000ULL) {
+                char errbuf[128] = {0};
+                av_strerror(ret, errbuf, sizeof(errbuf));
+                std::lock_guard<std::mutex> lk(g_player.mu);
+                g_player.lastError = std::string("Connection lost: ") + errbuf;
+                g_player.state = PlayerState::ERROR;
+                break;
+            }
+            sceKernelDelayThread(100000);
             continue;
         }
+        consecutiveReadErrors = 0;
+        readErrorStartUs = 0;
 
         int ser = g_player.seekSerial.load();
         if (pkt->stream_index == vStream) {
@@ -705,7 +760,7 @@ static int demuxWorker(SceSize /*args*/, void * /*argp*/) {
                 if (bufMs >= 0) g_player.bufferedMs = bufMs;
             }
             g_player.videoPkts.push(pkt, ser, pktPtsUs);
-        } else if (aCtx && pkt->stream_index == aStream) {
+        } else if (aCtx && g_player.audioThreadRunning.load() && pkt->stream_index == aStream) {
             int64_t rawTs = (pkt->pts != AV_NOPTS_VALUE) ? pkt->pts : pkt->dts;
             int64_t pktPtsUs = (rawTs != AV_NOPTS_VALUE && g_player.aTimeBase > 0.0)
                 ? static_cast<int64_t>(rawTs * g_player.aTimeBase * 1000000.0)
@@ -747,6 +802,10 @@ static void stopWorkerLocked() {
     }
     {
         std::lock_guard<std::mutex> tlk(g_player.texMu);
+        bool hadTex = (g_player.tex[0] != nullptr || g_player.tex[1] != nullptr);
+        if (hadTex) {
+            vita2d_wait_rendering_done();
+        }
         for (int i = 0; i < 2; ++i) {
             if (g_player.tex[i]) {
                 vita2d_free_texture(g_player.tex[i]);
@@ -760,6 +819,10 @@ static void stopWorkerLocked() {
         g_player.texReady = false;
         g_player.hasFrame = false;
     }
+    g_player.decodedFps = 0;
+    g_player.hasAudioClock = false;
+    g_player.audioThreadRunning = false;
+    g_player.resumedFromSleep = false;
     g_player.state = PlayerState::IDLE;
 }
 
@@ -865,6 +928,7 @@ static int lua_player_set_volume(lua_State *L) {
 }
 
 static int lua_player_get_state(lua_State *L) {
+    sceKernelCheckCallback();
     tickPowerKeepAwakeIfActive();
     lua_pushstring(L, stateToString(g_player.state.load()));
     return 1;
@@ -878,6 +942,7 @@ static int lua_player_get_info(lua_State *L) {
     lua_pushinteger(L, g_player.reqW.load()); lua_setfield(L, -2, "width");
     lua_pushinteger(L, g_player.reqH.load()); lua_setfield(L, -2, "height");
     lua_pushinteger(L, g_player.decodedFps.load()); lua_setfield(L, -2, "fps");
+    lua_pushboolean(L, g_player.resumedFromSleep.exchange(false) ? 1 : 0); lua_setfield(L, -2, "resumedFromSleep");
     std::lock_guard<std::mutex> lk(g_player.mu);
     lua_pushstring(L, g_player.vCodecName.c_str()); lua_setfield(L, -2, "vCodec");
     lua_pushstring(L, g_player.aCodecName.c_str()); lua_setfield(L, -2, "aCodec");
@@ -903,6 +968,9 @@ static int lua_player_draw(lua_State *L) {
     if (!g_player.texReady.load() || g_player.texW != rw || g_player.texH != rh || g_player.texRgb565 != rgb565) {
         std::lock_guard<std::mutex> tlk(g_player.texMu);
         SceGxmTextureFormat fmt = rgb565 ? SCE_GXM_TEXTURE_FORMAT_U5U6U5_BGR : SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR;
+        if (g_player.tex[0] || g_player.tex[1]) {
+            vita2d_wait_rendering_done();
+        }
         for (int i = 0; i < 2; ++i) {
             if (g_player.tex[i]) {
                 vita2d_free_texture(g_player.tex[i]);
@@ -950,6 +1018,10 @@ extern "C" void luaPlayer_init(lua_State *L) {
         sceSysmoduleLoadModule(SCE_SYSMODULE_AVCDEC);
         sceSysmoduleLoadModule(SCE_SYSMODULE_AUDIOCODEC);
         avformat_network_init();
+        g_powerCbId = sceKernelCreateCallback("anikio_power_cb", 0, powerCallback, nullptr);
+        if (g_powerCbId >= 0) {
+            scePowerRegisterCallback(g_powerCbId);
+        }
         initialized = true;
     }
     lua_newtable(L);

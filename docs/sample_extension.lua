@@ -5,7 +5,7 @@
 -- @nsfw false
 -- @baseUrl https://test-streams.mux.dev
 --
--- Reference Anikio Lua extension for Phase 1 real-hardware testing.
+-- Reference Anikio Lua extension for local testing and extension development.
 -- Copy to ux0:data/anikio/extensions/manual/sample_openmovies.lua to test
 -- Browse -> Details -> Episodes -> Stream Resolution -> VideoPlayer + VTT subtitles.
 

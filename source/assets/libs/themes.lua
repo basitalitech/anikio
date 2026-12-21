@@ -1,5 +1,5 @@
----Otakio themes (Material 3 inspired, tuned for the Vita OLED/LCD screens).
----Old NOBORU keys are kept so every legacy screen keeps working.
+---Anikio themes (Material 3 inspired, tuned for the PS Vita OLED/LCD screens).
+---Legacy color aliases are kept so every screen and extension remains compatible.
 local C = Color.new
 
 local function theme(t)
@@ -15,7 +15,24 @@ local function theme(t)
 end
 
 Themes = {
-	Otakio = theme {
+	Anikio = theme {
+		THEME_IS_DARK = true,
+		COLOR_BACK = C(12, 14, 24),
+		COLOR_RAIL = C(17, 20, 34),
+		COLOR_SURFACE = C(24, 29, 48),
+		COLOR_SURFACE2 = C(36, 44, 72),
+		COLOR_FONT = C(240, 244, 255),
+		COLOR_SUBFONT = C(152, 164, 198),
+		COLOR_ACCENT = C(64, 156, 255),
+		COLOR_ACCENT_SOFT = C(26, 62, 118),
+		COLOR_ON_ACCENT = C(255, 255, 255),
+		COLOR_DIVIDER = C(38, 46, 72),
+		COLOR_COVER = C(28, 34, 56),
+		COLOR_SUCCESS = C(68, 212, 146),
+		COLOR_WARNING = C(255, 186, 74),
+		COLOR_DANGER = C(245, 86, 108)
+	},
+	Amethyst = theme {
 		THEME_IS_DARK = true,
 		COLOR_BACK = C(20, 13, 34),
 		COLOR_RAIL = C(27, 17, 45),
@@ -90,8 +107,8 @@ Themes = {
 		COLOR_SURFACE2 = C(222, 222, 234),
 		COLOR_FONT = C(20, 20, 28),
 		COLOR_SUBFONT = C(110, 110, 125),
-		COLOR_ACCENT = C(88, 80, 220),
-		COLOR_ACCENT_SOFT = C(218, 215, 255),
+		COLOR_ACCENT = C(62, 112, 235),
+		COLOR_ACCENT_SOFT = C(212, 226, 255),
 		COLOR_ON_ACCENT = C(255, 255, 255),
 		COLOR_DIVIDER = C(218, 218, 228),
 		COLOR_SUCCESS = C(30, 150, 90),
@@ -152,7 +169,7 @@ Themes = {
 	}
 }
 
-local themes = {"Otakio", "AMOLED", "Dark", "Ocean", "Matcha", "Crimson", "Sakura", "Light"}
+local themes = {"Anikio", "Amethyst", "AMOLED", "Dark", "Ocean", "Matcha", "Crimson", "Sakura", "Light"}
 
 ---@return table
 ---Gives list of all available themes

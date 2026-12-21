@@ -1,8 +1,8 @@
 ---Anikio global configuration
 Config = {
 	APP_NAME = "Anikio",
-	VERSION = 0.1,
-	VERSION_NAME = "0.1.0",
+	VERSION = 1.0,
+	VERSION_NAME = "1.0.0",
 	TITLE_ID = "ANIK00001",
 	-- helper title that installs updates while Anikio is closed (source/updater/)
 	UPDATER_TITLE_ID = "ANIK00002",

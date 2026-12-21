@@ -111,16 +111,14 @@ function ImageProxy.wrap(link, maxWidth)
 	local proxied = string.format(Config.IMAGE_PROXY, Http.encode(url))
 	if maxWidth then
 		proxied = proxied .. "&w=" .. math.floor(maxWidth)
-	elseif Settings.DataSaver then
-		proxied = proxied .. "&w=960"
 	end
 	return proxied
 end
 
 ---Sites that reject browser-impersonating clients (some return an HTML block page for "Chrome" user agents) get an
 ---honest app identification instead.
-local APP_USERAGENT = "Otakio/" .. tostring(Config.VERSION_NAME or Config.VERSION)
-local APP_UA_HOSTS = {"mangadex%.org", "mangadex%.network", "desu%.uno", "desu%.me"}
+local APP_USERAGENT = "Anikio/" .. tostring(Config.VERSION_NAME or Config.VERSION)
+local APP_UA_HOSTS = {"api%.github%.com", "graphql%.anilist%.co", "api%.myanimelist%.net"}
 local function userAgentFor(link)
 	if type(link) == "string" then
 		for _, pattern in ipairs(APP_UA_HOSTS) do
@@ -694,14 +692,6 @@ local function responseOf(task)
 	return r
 end
 
----Reader pages: grayscale/inverted pixels (ReaderLook "Pixels", engine 2) written into the texture before first use
-local function pixelFilter(raw)
-	local mode = ReaderLook and ReaderLook.pixelFilter and ReaderLook.pixelFilter()
-	if mode then
-		pcall(Graphics.filterImage, raw, mode)
-	end
-end
-
 ---The async slot finished the current stage
 local function complete(task)
 	local stage = task.Stage
@@ -797,9 +787,6 @@ local function complete(task)
 		return finish(task)
 	elseif stage == "decode" then
 		local raw = getImageResult()
-		if raw and task.Index == "Image" and not task.MaxWidth and not task.MaxHeight then
-			pixelFilter(raw)
-		end
 		local img = Image:new(raw, FILTER_LINEAR)
 		if not img then
 			return fail(task, "image decode failed")
@@ -810,9 +797,6 @@ local function complete(task)
 	elseif stage == "parts" then
 		task.Part = task.Part + 1
 		local raw = getImageResult()
-		if raw and task.Index == "Image" then
-			pixelFilter(raw)
-		end
 		local img = Image:new(raw, FILTER_LINEAR)
 		if not img then
 			task.Result:free()
@@ -822,9 +806,6 @@ local function complete(task)
 		return startNext(task)
 	elseif stage == "slice" then
 		local raw = getImageResult()
-		if raw then
-			pixelFilter(raw) -- slices only come from reader pages
-		end
 		local img = Image:new(raw, FILTER_LINEAR)
 		if img then
 			if task.Plan[task.Slice] and task.Plan[task.Slice].free then

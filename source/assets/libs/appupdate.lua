@@ -214,7 +214,7 @@ local function install()
 	-- library, reading progress, settings and extensions saved first: More > Data > Restore backup brings them back
 	local okBackup, backupPath = pcall(Backup.create, {auto = true})
 	log(okBackup and backupPath and ("backup " .. backupPath) or ("backup failed: " .. tostring(backupPath)))
-	local vpk = UPDATE_DIR .. "otakio.vpk"
+	local vpk = UPDATE_DIR .. "anikio.vpk"
 	local pkg = UPDATE_DIR .. "pkg"
 
 	state, step, canceled = "downloading", "download", false
@@ -284,6 +284,9 @@ local function install()
 	if Cache and Cache.flushChapters then
 		pcall(Cache.flushChapters)
 	end
+	if Trackers and Trackers.save then
+		pcall(Trackers.save)
+	end
 	if ExtLogFlush then
 		pcall(ExtLogFlush)
 	end
@@ -316,9 +319,34 @@ local function offer()
 	end)
 end
 
+---Selects the preferred Anikio .vpk release asset from a GitHub Releases `assets` array.
+local function pickAsset(assets)
+	if type(assets) ~= "table" then
+		return nil
+	end
+	local fallbackAsset = nil
+	for _, a in ipairs(assets) do
+		if type(a) == "table" and type(a.name) == "string" and type(a.browser_download_url) == "string" then
+			local low = a.name:lower()
+			if low:find("%.vpk$") then
+				if low:find("^anikio") then
+					return a
+				elseif not fallbackAsset then
+					fallbackAsset = a
+				end
+			end
+		end
+	end
+	return fallbackAsset
+end
+AppUpdate.pickAsset = pickAsset
+
 local function check(silent, prompt)
 	state = "checking"
-	local body = Http.get(string.format(API, Config.GITHUB_REPO), {Accept = "application/vnd.github+json"})
+	local body = Http.get(string.format(API, Config.GITHUB_REPO), {
+		Accept = "application/vnd.github+json",
+		["X-GitHub-Api-Version"] = "2022-11-28"
+	})
 	coroutine.yield(false)
 	-- no network: an empty body is not JSON
 	local data = type(body) == "string" and body ~= "" and select(2, pcall(Json.decode, body, 1500)) or nil
@@ -329,13 +357,7 @@ local function check(silent, prompt)
 		end
 		return
 	end
-	local asset = nil
-	for _, a in ipairs(type(data.assets) == "table" and data.assets or {}) do
-		if type(a.name) == "string" and a.name:lower():find("%.vpk$") and type(a.browser_download_url) == "string" then
-			asset = a
-			break
-		end
-	end
+	local asset = pickAsset(data.assets)
 	local version = data.tag_name:gsub("^[vV]", "")
 	if asset and newer(version, Config.VERSION_NAME) then
 		latest = {version = version, url = asset.browser_download_url, name = asset.name, size = tonumber(asset.size)}

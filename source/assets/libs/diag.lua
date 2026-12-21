@@ -126,7 +126,7 @@ end
 function Diag.startup()
 	local okFw, fw = pcall(getFirmware)
 	local ram, gpu, lua = memoryLine()
-	log(string.format("session: Otakio %s, firmware %s, free RAM %s, free GPU %s, Lua %d KB", Config.VERSION_NAME,
+	log(string.format("session: Anikio %s, firmware %s, free RAM %s, free GPU %s, Lua %d KB", Config.VERSION_NAME,
 		okFw and tostring(fw) or "?", mb(ram), mb(gpu), lua))
 	local fresh, firstTime = newCrashDumps()
 	if not firstTime then
@@ -196,7 +196,7 @@ function Diag.hitch(ms, fontWarmup)
 		return
 	end
 	hitches = hitches + 1
-	local where = AppMode == READER and "reader" or tostring(Menu and Menu.getMode and Menu.getMode())
+	local where = AppMode == PLAYER and "player" or tostring(Menu and Menu.getMode and Menu.getMode())
 	local heavy, heavyMs = nil, 0
 	for k, v in pairs(steps) do
 		if v > heavyMs then
