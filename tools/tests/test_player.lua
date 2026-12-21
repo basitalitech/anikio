@@ -309,4 +309,100 @@ eq(AppMode, PLAYER, "playEpisode enters PLAYER for offline episode")
 eq(openedUrl, "ux0:data/anikio/chapters/OFF_KEY/playlist.m3u8", "playEpisode opens local offline stream")
 VideoPlayer.close()
 
+-- 6. Top-bar vertical three-dots Opts tap + left-side Server picker + paginated Episodes
+local printedFonts = {}
+local origFontPrint = Font.print
+Font.print = function(f, x, y, s, c)
+	printedFonts[tostring(s)] = f
+	return origFontPrint(f, x, y, s, c)
+end
+local bigEps = {}
+for i = 1, 250 do
+	bigEps[i] = { Name = "Episode " .. i, WatchedMs = 0, DurationMs = mockDur }
+end
+VideoPlayer.load(bigEps, 1, {
+	streams = {
+		{ url = "https://cdn.example/s1_720.m3u8", quality = "720p", server = "MegaCloud", subOrDub = "sub" },
+		{ url = "https://cdn.example/s2_720.m3u8", quality = "720p", server = "VidStream", subOrDub = "sub" }
+	}
+})
+VideoPlayer.draw()
+-- Tap top-bar vertical three-dots Opts button (x=926, y=28)
+VideoPlayer.input(0, 0, {}, { x = 926, y = 28 })
+eq(PlayerSheet.isOpen(), true, "top-bar three-dots button opens PlayerSheet")
+eq(PlayerSheet.getView(), "options", "opens in options view")
+printedTexts = {}
+printedFonts = {}
+VideoPlayer.draw()
+eq(printedFonts["Player Options"], FONT26, "Player Options title uses enlarged FONT26")
+
+-- Pressing Cross on row 1 (Server / Quality) opens left-side servers list instead of directly switching
+local urlBefore = openedUrl
+VideoPlayer.input(0, SCE_CTRL_CROSS, {}, {})
+eq(PlayerSheet.getView(), "servers", "selecting Server/Quality opens server list instead of immediately switching")
+eq(openedUrl, urlBefore, "stream URL unchanged until user chooses from server list")
+printedTexts = {}
+VideoPlayer.draw()
+hasText(printedTexts, "MegaCloud", "server list displays MegaCloud")
+hasText(printedTexts, "VidStream", "server list displays VidStream")
+
+-- Select second server (Down + Cross)
+VideoPlayer.input(0, SCE_CTRL_DOWN, {}, {})
+VideoPlayer.input(0, SCE_CTRL_CROSS, {}, {})
+eq(PlayerSheet.isOpen(), false, "choosing server closes server list")
+eq(openedUrl, "https://cdn.example/s2_720.m3u8", "switches to chosen server VidStream")
+
+-- Open PlayerSheet -> Episodes (last row = 9) and verify pagination on 250 episodes
+VideoPlayer.input(0, SCE_CTRL_TRIANGLE, {}, {})
+for _ = 1, 8 do VideoPlayer.input(0, SCE_CTRL_DOWN, {}, {}) end
+VideoPlayer.input(0, SCE_CTRL_CROSS, {}, {})
+eq(PlayerSheet.getView(), "episodes", "opens Episodes view")
+printedTexts = {}
+VideoPlayer.draw()
+hasText(printedTexts, "1–100  (1/3)", "paginates 250 episodes starting at page 1 (1-100)")
+VideoPlayer.input(0, SCE_CTRL_RIGHT, {}, {})
+printedTexts = {}
+VideoPlayer.draw()
+hasText(printedTexts, "101–200  (2/3)", "D-Pad Right switches to page 2 (101-200)")
+VideoPlayer.input(0, SCE_CTRL_TRIANGLE, {}, {})
+VideoPlayer.close()
+Font.print = origFontPrint
+
+-- 7. Hard >720p guard (no freeze on 1080p + toast warning) & no provider text in top bar
+local toasts = {}
+Notifications = {
+	push = function(msg) toasts[#toasts + 1] = tostring(msg) end
+}
+local opensBefore1080 = openCalls
+VideoPlayer.load({ { Name = "Ep 1080", WatchedMs = 0, DurationMs = mockDur } }, 1, {
+	streams = { { url = "https://cdn.example/ep_1080.m3u8", quality = "1080p", server = "MegaCloud" } }
+})
+eq(openCalls, opensBefore1080, "1080p-only stream does not call Player.open")
+hasText(toasts, "720p", "1080p stream triggers up-to-720p toast warning")
+VideoPlayer.close()
+
+-- Choosing a 1080p stream inside PlayerSheet Server picker warns and keeps current 720p stream
+toasts = {}
+VideoPlayer.load(eps, 1, {
+	streams = {
+		{ url = "https://cdn.example/s1_720.m3u8", quality = "720p", server = "MegaCloud" },
+		{ url = "https://cdn.example/s2_1080.m3u8", quality = "1080p", server = "UltraHD" }
+	}
+})
+printedTexts = {}
+VideoPlayer.draw()
+for _, s in ipairs(printedTexts) do
+	if s:find("MegaCloud", 1, true) then
+		error("provider details should be hidden from player top bar, got: " .. s)
+	end
+end
+VideoPlayer.input(0, SCE_CTRL_TRIANGLE, {}, {})
+VideoPlayer.input(0, SCE_CTRL_CROSS, {}, {}) -- opens servers over Player Options sidebar
+VideoPlayer.input(0, SCE_CTRL_DOWN, {}, {}) -- move to 1080p UltraHD
+VideoPlayer.input(0, SCE_CTRL_CROSS, {}, {}) -- attempt select 1080p
+eq(openedUrl, "https://cdn.example/s1_720.m3u8", "keeps 720p stream when user clicks 1080p in server list")
+hasText(toasts, "720p", "selecting 1080p in server list shows up-to-720p toast")
+VideoPlayer.input(0, SCE_CTRL_TRIANGLE, {}, {})
+VideoPlayer.close()
+
 print("test_player.lua: ALL PASSED")

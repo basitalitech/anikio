@@ -24,21 +24,34 @@ function UI.approach(current, target, speed)
 	return current + d * (speed or 0.25)
 end
 
----Filled rounded rectangle (opaque colors look best)
+---Filled rounded rectangle / capsule pill (smooth endcaps with zero corner notches)
 function UI.roundRect(x0, y0, x1, y1, r, color)
 	x0, y0, x1, y1 = floor(x0), floor(y0), floor(x1), floor(y1)
-	r = min(r or 8, floor((x1 - x0) / 2), floor((y1 - y0) / 2))
+	local w, h = x1 - x0, y1 - y0
+	if w <= 0 or h <= 0 then
+		return
+	end
+	r = min(r or 8, floor(w / 2), floor(h / 2))
 	if r <= 1 or not fillCircle then
 		fillRect(x0, x1, y0, y1, color)
 		return
 	end
+	-- True capsule / pill when radius fills the height: 2 endcap circles + exact center strip
+	if r * 2 >= h - 1 then
+		local cy = y0 + floor(h / 2)
+		fillCircle(x0 + r, cy, r, color)
+		fillCircle(x1 - r, cy, r, color)
+		if x1 - r > x0 + r then
+			fillRect(x0 + r, x1 - r, cy - r, cy + r, color)
+		end
+		return
+	end
 	fillRect(x0 + r, x1 - r, y0, y1, color)
-	fillRect(x0, x0 + r, y0 + r, y1 - r, color)
-	fillRect(x1 - r, x1, y0 + r, y1 - r, color)
+	fillRect(x0, x1, y0 + r, y1 - r, color)
 	fillCircle(x0 + r, y0 + r, r, color)
-	fillCircle(x1 - r - 1, y0 + r, r, color)
-	fillCircle(x0 + r, y1 - r - 1, r, color)
-	fillCircle(x1 - r - 1, y1 - r - 1, r, color)
+	fillCircle(x1 - r, y0 + r, r, color)
+	fillCircle(x0 + r, y1 - r, r, color)
+	fillCircle(x1 - r, y1 - r, r, color)
 end
 
 ---Rounded outline (2px)
@@ -116,14 +129,15 @@ end
 ---Pill / chip. Returns its width.
 function UI.chip(x, y, text, selected, font)
 	font = font or FONT16
-	local w = getTextWidth(font, text) + 24
-	local h = 30
+	local padX = 16
+	local w = getTextWidth(font, text) + padX * 2
+	local h = 32
 	if selected then
-		UI.roundRect(x, y, x + w, y + h, 15, COLOR_ACCENT)
-		print(font, x + 12, y + 4, text, COLOR_ON_ACCENT)
+		UI.roundRect(x, y, x + w, y + h, 16, COLOR_ACCENT)
+		print(font, x + padX, y + 6, text, COLOR_ON_ACCENT)
 	else
-		UI.roundRect(x, y, x + w, y + h, 15, COLOR_SURFACE2)
-		print(font, x + 12, y + 4, text, COLOR_SUBFONT)
+		UI.roundRect(x, y, x + w, y + h, 16, COLOR_SURFACE2)
+		print(font, x + padX, y + 6, text, COLOR_SUBFONT)
 	end
 	return w
 end
@@ -134,27 +148,28 @@ function UI.badge(x, y, count, bg, fg)
 		return
 	end
 	local text = count > 999 and "999+" or tostring(count)
-	local w = max(20, getTextWidth(BONT16, text) + 10)
-	UI.roundRect(x - w / 2, y - 10, x + w / 2, y + 10, 10, bg or COLOR_DANGER)
-	print(BONT16, x - getTextWidth(BONT16, text) / 2, y - 10, text, fg or COLOR_WHITE)
+	local w = max(24, getTextWidth(BONT16, text) + 16)
+	UI.roundRect(x - w / 2, y - 12, x + w / 2, y + 12, 12, bg or COLOR_DANGER)
+	print(BONT16, x - getTextWidth(BONT16, text) / 2, y - 9, text, fg or COLOR_WHITE)
 end
 
----Label tag on a cover corner (e.g. unread count). Returns width
+---Label tag on a cover corner (e.g. episode count, downloaded, in-library). Returns width
 function UI.tag(x, y, text, bg, fg)
-	local w = getTextWidth(BONT16, text) + 12
-	UI.roundRect(x, y, x + w, y + 22, 6, bg)
-	print(BONT16, x + 6, y + 1, text, fg)
+	local padX = 10
+	local w = getTextWidth(BONT16, text) + padX * 2
+	UI.roundRect(x, y, x + w, y + 26, 8, bg)
+	print(BONT16, x + padX, y + 4, text, fg)
 	return w
 end
 
 ---Compact rounded pill badge (e.g. "720p", "HLS", "SUB", "OFFLINE"). Returns width.
 function UI.pill(x, y, text, bg, fg, font)
 	font = font or FONT13
-	local padX = font == FONT13 and 8 or 10
-	local h = font == FONT13 and 20 or 22
+	local padX = font == FONT13 and 10 or 12
+	local h = font == FONT13 and 24 or 26
 	local w = getTextWidth(font, text) + padX * 2
 	UI.roundRect(x, y, x + w, y + h, floor(h / 2), bg or COLOR_SURFACE2)
-	print(font, x + padX, y + (font == FONT13 and 2 or 1), text, fg or COLOR_FONT)
+	print(font, x + padX, y + 4, text, fg or COLOR_FONT)
 	return w
 end
 

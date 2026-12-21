@@ -362,7 +362,7 @@ local function downloadChips()
 		if v == "queue" and n > 0 then
 			label = label .. " (" .. n .. ")"
 		end
-		local w = Font.getTextWidth(FONT16, label) + 24
+		local w = Font.getTextWidth(FONT16, label) + 32
 		chips[i] = {view = v, label = label, x0 = x, x1 = x + w}
 		x = x + w + 8
 	end
@@ -597,7 +597,7 @@ local function categoryChipLayout()
 	local tabs = categoryTabs()
 	local items, total, sel = {}, 0, 1
 	for i, t in ipairs(tabs) do
-		local w = Font.getTextWidth(FONT16, t.name) + 24
+		local w = Font.getTextWidth(FONT16, t.name) + 32
 		items[i] = {tab = t, w = w}
 		total = total + w + 8
 		if t.id == currentCategory then

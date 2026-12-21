@@ -49,6 +49,110 @@ local is_chapter_list_ready = false
 
 local chaptersList = {}
 local continueChapterNumber
+local EP_PAGE_SIZE = 100
+local PAGINATION_H = 38
+local epPage = 1
+
+local function getTotalPages()
+	return math.max(1, math.ceil(#chaptersList / EP_PAGE_SIZE))
+end
+
+local function isPaginated()
+	return #chaptersList > EP_PAGE_SIZE
+end
+
+local function getPaginationHeight()
+	return isPaginated() and PAGINATION_H or 0
+end
+
+local function getListTopOffset()
+	return chaptersMaxHeightOffset + getPaginationHeight()
+end
+
+local function getPageBounds()
+	local total = #chaptersList
+	if total == 0 then
+		return 0, 0
+	end
+	local pages = getTotalPages()
+	if epPage > pages then
+		epPage = pages
+	elseif epPage < 1 then
+		epPage = 1
+	end
+	local offset = (epPage - 1) * EP_PAGE_SIZE
+	return offset, math.min(EP_PAGE_SIZE, total - offset)
+end
+
+local function pageRowToReal(row)
+	local total = #chaptersList
+	if total == 0 or not row or row < 1 then
+		return 0
+	end
+	local offset, count = getPageBounds()
+	if row > count then
+		return 0
+	end
+	local displayIdx = offset + row
+	if Settings.ChapterSorting == "N->1" then
+		return total - displayIdx + 1
+	end
+	return displayIdx
+end
+
+local function realToPageRow(realIdx)
+	local total = #chaptersList
+	if total == 0 or not realIdx or realIdx < 1 or realIdx > total then
+		return 0
+	end
+	local displayIdx = Settings.ChapterSorting == "N->1" and (total - realIdx + 1) or realIdx
+	local offset, count = getPageBounds()
+	local row = displayIdx - offset
+	if row >= 1 and row <= count then
+		return row
+	end
+	return 0
+end
+
+local function paginationChips()
+	local total = #chaptersList
+	local pages = getTotalPages()
+	if pages <= 1 then
+		return {}
+	end
+	local chips = {}
+	local y0 = 95 + chaptersMaxHeightOffset + 4
+	local y1 = y0 + 28
+	local x = 270
+	chips[#chips + 1] = {id = "prev", label = "‹", page = math.max(1, epPage - 1), disabled = epPage <= 1, x0 = x, x1 = x + 30, y0 = y0, y1 = y1}
+	x = x + 36
+	local maxVisible = 5
+	local startP = math.max(1, epPage - math.floor(maxVisible / 2))
+	local endP = math.min(pages, startP + maxVisible - 1)
+	startP = math.max(1, endP - maxVisible + 1)
+	local rev = Settings.ChapterSorting == "N->1"
+	for p = startP, endP do
+		local firstIdx = (p - 1) * EP_PAGE_SIZE + 1
+		local lastIdx = math.min(total, p * EP_PAGE_SIZE)
+		local label
+		if rev then
+			local hi = total - firstIdx + 1
+			local lo = total - lastIdx + 1
+			label = lo == hi and tostring(hi) or (hi .. "–" .. lo)
+		else
+			label = firstIdx == lastIdx and tostring(firstIdx) or (firstIdx .. "–" .. lastIdx)
+		end
+		local w = math.max(66, Font.getTextWidth(FONT13, label) + 20)
+		if x + w > 910 then
+			break
+		end
+		chips[#chips + 1] = {id = "page", label = label, page = p, active = (p == epPage), x0 = x, x1 = x + w, y0 = y0, y1 = y1}
+		x = x + w + 6
+	end
+	chips[#chips + 1] = {id = "next", label = "›", page = math.min(pages, epPage + 1), disabled = epPage >= pages, x0 = x, x1 = x + 30, y0 = y0, y1 = y1}
+	return chips
+end
+
 local detailsSelector =
 	Selector:new(
 	-1,
@@ -60,11 +164,24 @@ local detailsSelector =
 	end
 )
 
+local function setPage(p)
+	local pages = getTotalPages()
+	p = math.max(1, math.min(pages, p))
+	if p ~= epPage then
+		epPage = p
+		slider.Y = -15
+		slider.V = 0
+		detailsSelector:resetSelected()
+	end
+end
+
 ---Updates scrolling movement
 local function updateScrolling()
+	local _, pageCount = getPageBounds()
+	local topOff = getListTopOffset()
 	local selectedItem = detailsSelector.getSelected()
 	if selectedItem ~= 0 then
-		slider.Y = slider.Y + (selectedItem * 80 - (544 - chaptersMaxHeightOffset) / 2 - slider.Y) / 5
+		slider.Y = slider.Y + (selectedItem * 80 - (544 - topOff) / 2 - slider.Y) / 5
 	end
 	slider.Y = slider.Y + slider.V
 	slider.V = slider.V / 1.12
@@ -74,8 +191,8 @@ local function updateScrolling()
 	if slider.Y < -15 then
 		slider.Y = -15
 		slider.V = 0
-	elseif slider.Y > (#chaptersList * 80 - 464 + chaptersMaxHeightOffset) then
-		slider.Y = math.max(-15, #chaptersList * 80 - 464 + chaptersMaxHeightOffset)
+	elseif slider.Y > (pageCount * 80 - 464 + topOff) then
+		slider.Y = math.max(-15, pageCount * 80 - 464 + topOff)
 		slider.V = 0
 	end
 end
@@ -268,6 +385,7 @@ function Details.setManga(manga)
 		maxMangaNameOffset = math.max(Font.getTextWidth(BONT30, manga.Name) - 960 + 88 + 88 + 88, 0)
 
 		chaptersList = {}
+		epPage = 1
 		detailsSelector:resetSelected()
 
 		if Cache.isCached(selectedManga) and not Cache.BookmarksLoaded(selectedManga) then
@@ -355,21 +473,30 @@ end
 ---Updates input for Details menu
 function Details.input(oldPad, pad, oldTouch, touch)
 	if status == "START" then
+		local topOff = getListTopOffset()
+		local _, pageCount = getPageBounds()
 		local oldTouchMode = TOUCH_MODES.MODE
 		if TOUCH_MODES.MODE == TOUCH_MODES.NONE and touch.x and touch.x > 240 then -- from the first frame, as in catalogs.lua
 			TOUCH_MODES.MODE = TOUCH_MODES.READ
 			slider.TouchY = touch.y
 		elseif TOUCH_MODES.MODE ~= TOUCH_MODES.NONE and not touch.x then
 			if TOUCH_MODES.MODE == TOUCH_MODES.READ and oldTouch.x then
-				if oldTouch.x > 320 and oldTouch.x < 955 and oldTouch.y > 90 + chaptersMaxHeightOffset then
-					local id = math.floor((slider.Y + oldTouch.y - 20 - chaptersMaxHeightOffset) / 80)
-					if Settings.ChapterSorting == "N->1" then
-						id = #chaptersList - id + 1
+				if isPaginated() and oldTouch.x > 265 and oldTouch.x < 955 and oldTouch.y > 95 + chaptersMaxHeightOffset and oldTouch.y <= 95 + topOff then
+					for _, c in ipairs(paginationChips()) do
+						if not c.disabled and oldTouch.x >= c.x0 and oldTouch.x <= c.x1 then
+							setPage(c.page)
+							break
+						end
 					end
-					if oldTouch.x < 866 or selectedManga.ParserID == "IMPORTED" then
-						readChapter(id)
-					else
-						downloadChapter(id)
+				elseif oldTouch.x > 320 and oldTouch.x < 955 and oldTouch.y > 90 + topOff then
+					local row = math.floor((slider.Y + oldTouch.y - 20 - topOff) / 80)
+					local id = pageRowToReal(row)
+					if id > 0 then
+						if oldTouch.x < 866 or selectedManga.ParserID == "IMPORTED" then
+							readChapter(id)
+						else
+							downloadChapter(id)
+						end
 					end
 				elseif oldTouch.x > 270 and oldTouch.x < 960 and oldTouch.y > 90 and oldTouch.y <= 90 + chaptersMaxHeightOffset then
 					is_description_expanded = not is_description_expanded
@@ -379,7 +506,23 @@ function Details.input(oldPad, pad, oldTouch, touch)
 		end
 		local is_description_scrollable = not (is_description_expanded and #descriptionWordList >= 13)
 		if is_description_scrollable then
-			detailsSelector:input(#chaptersList, oldPad, pad, touch.x)
+			if isPaginated() then
+				if Controls.check(pad, SCE_CTRL_LEFT) and not Controls.check(oldPad, SCE_CTRL_LEFT) then
+					setPage(epPage - 1)
+				elseif Controls.check(pad, SCE_CTRL_RIGHT) and not Controls.check(oldPad, SCE_CTRL_RIGHT) then
+					setPage(epPage + 1)
+				else
+					local lrMask = SCE_CTRL_LEFT + SCE_CTRL_RIGHT
+					local pNoLR = Controls.check(pad, SCE_CTRL_LEFT) and (pad - SCE_CTRL_LEFT) or pad
+					pNoLR = Controls.check(pNoLR, SCE_CTRL_RIGHT) and (pNoLR - SCE_CTRL_RIGHT) or pNoLR
+					local oNoLR = Controls.check(oldPad, SCE_CTRL_LEFT) and (oldPad - SCE_CTRL_LEFT) or oldPad
+					oNoLR = Controls.check(oNoLR, SCE_CTRL_RIGHT) and (oNoLR - SCE_CTRL_RIGHT) or oNoLR
+					local _ = lrMask
+					detailsSelector:input(pageCount, oNoLR, pNoLR, touch.x)
+				end
+			else
+				detailsSelector:input(pageCount, oldPad, pad, touch.x)
+			end
 		else
 			if Controls.check(pad, SCE_CTRL_UP) then
 				descriptionMaxHeightOffset = math.max(descriptionMaxHeightOffset - 3, 0)
@@ -399,15 +542,17 @@ function Details.input(oldPad, pad, oldTouch, touch)
 			elseif oldTouch.x > 960 - 88 - 88 and oldTouch.y < 90 and oldTouchMode == TOUCH_MODES.READ then
 				SettingsFunctions.ChapterSorting()
 				Settings.save()
+				epPage = 1
+				slider.Y = -15
+				detailsSelector:resetSelected()
 			end
 		elseif Controls.check(pad, SCE_CTRL_TRIANGLE) and not Controls.check(oldPad, SCE_CTRL_TRIANGLE) then
 			addToLibrary()
 		elseif is_description_scrollable and Controls.check(pad, SCE_CTRL_CROSS) and not Controls.check(oldPad, SCE_CTRL_CROSS) then
-			local id = detailsSelector.getSelected()
-			if Settings.ChapterSorting == "N->1" then
-				id = #chaptersList - id + 1
+			local id = pageRowToReal(detailsSelector.getSelected())
+			if id > 0 then
+				readChapter(id)
 			end
-			readChapter(id)
 		elseif Controls.check(pad, SCE_CTRL_CIRCLE) and not Controls.check(oldPad, SCE_CTRL_CIRCLE) or (touch.x and not oldTouch.x and touch.x < 88 and touch.y < 90) then
 			status = "WAIT"
 			Loading.setStatus("NONE")
@@ -415,11 +560,10 @@ function Details.input(oldPad, pad, oldTouch, touch)
 			Timer.reset(fadeTimer)
 			oldFade = fade
 		elseif is_description_scrollable and Controls.check(pad, SCE_CTRL_SQUARE) and not Controls.check(oldPad, SCE_CTRL_SQUARE) and selectedManga.ParserID ~= "IMPORTED" then
-			local id = detailsSelector.getSelected()
-			if Settings.ChapterSorting == "N->1" then
-				id = #chaptersList - id + 1
+			local id = pageRowToReal(detailsSelector.getSelected())
+			if id > 0 then
+				downloadChapter(id)
 			end
-			downloadChapter(id)
 		elseif Controls.check(pad, SCE_CTRL_SELECT) and not Controls.check(oldPad, SCE_CTRL_SELECT) then
 			if continueChapterNumber then
 				readChapter(continueChapterNumber > 0 and continueChapterNumber or 1)
@@ -429,6 +573,9 @@ function Details.input(oldPad, pad, oldTouch, touch)
 		elseif Controls.check(pad, SCE_CTRL_RTRIGGER) and not Controls.check(oldPad, SCE_CTRL_RTRIGGER) and is_chapter_list_ready then
 			SettingsFunctions.ChapterSorting()
 			Settings.save()
+			epPage = 1
+			slider.Y = -15
+			detailsSelector:resetSelected()
 		elseif Controls.check(pad, SCE_CTRL_LTRIGGER) and not Controls.check(oldPad, SCE_CTRL_LTRIGGER) and is_chapter_list_ready then
 			is_description_expanded = not is_description_expanded
 		end
@@ -437,12 +584,10 @@ function Details.input(oldPad, pad, oldTouch, touch)
 			if math.abs(slider.V) > 0.1 or math.abs(touch.y - slider.TouchY) > 10 then
 				TOUCH_MODES.MODE = TOUCH_MODES.SLIDE
 			else
-				if oldTouch.x and oldTouch.x > 320 and oldTouch.x < 900 and oldTouch.y > 90 + chaptersMaxHeightOffset then
-					local id = math.floor((slider.Y - 20 + oldTouch.y - chaptersMaxHeightOffset) / 80)
-					if Settings.ChapterSorting == "N->1" then
-						id = #chaptersList - id + 1
-					end
-					if chaptersList[id] then
+				if oldTouch.x and oldTouch.x > 320 and oldTouch.x < 900 and oldTouch.y > 90 + topOff then
+					local row = math.floor((slider.Y - 20 + oldTouch.y - topOff) / 80)
+					local id = pageRowToReal(row)
+					if id > 0 and chaptersList[id] then
 						newItemID = id
 					end
 				end
@@ -486,9 +631,11 @@ function Details.draw()
 		local accentColor = WithAlpha(COLOR_ACCENT, Alpha)
 
 		Graphics.fillRect(20, 260, 90, 544, backgroundColor)
+		local topOff = getListTopOffset()
+		local _, pageCount = getPageBounds()
 		local start = math.max(1, math.floor(slider.Y / 80) + 1)
 		local shift = (1 - M) * 544
-		local y = shift - slider.Y + start * 80 + chaptersMaxHeightOffset
+		local y = shift - slider.Y + start * 80 + topOff
 		local inLib = Database.check(selectedManga)
 		local color = inLib and removeMangaButtonColor or addMangaButtonColor
 		local text = inLib and Language[Settings.Language].DETAILS.REMOVE_FROM_LIBRARY or Language[Settings.Language].DETAILS.ADD_TO_LIBRARY
@@ -533,24 +680,23 @@ function Details.draw()
 			Graphics.fillEmptyRect(MANGA_COVER_CENTER_POINT.x - 109, MANGA_COVER_CENTER_POINT.x + 109, MANGA_COVER_CENTER_POINT.y - 163 + 544 * (1 - M), MANGA_COVER_CENTER_POINT.y + 163 + 544 * (1 - M), WithAlpha(COLOR_DIVIDER, Alpha))
 		end
 		Graphics.fillRect(260, 955, 90, 95, backgroundColor)
-		Graphics.fillRect(260, 955, 95 + chaptersMaxHeightOffset, 544, backgroundColor)
-		local listCount = #chaptersList
+		Graphics.fillRect(260, 955, 95 + topOff, 544, backgroundColor)
 		-- selection / touch highlight sits under the row text
-		-- the d-pad cursor counts rows on screen; the touched row (slider.ItemID) is a chapter index, which newest-first
-		-- order (N->1) shows mirrored
 		local selectedItem = detailsSelector.getSelected()
 		for k, highlighted in ipairs({selectedItem, slider.ItemID}) do
 			if highlighted and highlighted ~= 0 then
-				local row = (k == 1 or Settings.ChapterSorting ~= "N->1") and highlighted or listCount - highlighted + 1
-				local hy = shift - slider.Y + row * 80 + chaptersMaxHeightOffset
-				if hy + 80 > 95 + chaptersMaxHeightOffset and hy < 544 then
-					UI.listHighlight(270, math.max(hy + 3, 95 + chaptersMaxHeightOffset), 950, hy + 77, k == 1)
+				local row = k == 1 and highlighted or realToPageRow(highlighted)
+				if row > 0 then
+					local hy = shift - slider.Y + row * 80 + topOff
+					if hy + 80 > 95 + topOff and hy < 544 then
+						UI.listHighlight(270, math.max(hy + 3, 95 + topOff), 950, hy + 77, k == 1)
+					end
 				end
 			end
 		end
-		for n = start, math.min(listCount, start + 8) do
-			if y + 80 > 95 + chaptersMaxHeightOffset then
-				local i = Settings.ChapterSorting ~= "N->1" and n or listCount - n + 1
+		for n = start, math.min(pageCount, start + 8) do
+			if y + 80 > 95 + topOff then
+				local i = pageRowToReal(n)
 				local ep = chaptersList[i]
 				local bookmark = Cache.getBookmark(ep)
 				local epProg = Cache.getEpisodeProgress and Cache.getEpisodeProgress(ep) or nil
@@ -622,10 +768,10 @@ function Details.draw()
 				break
 			end
 		end
-		y = shift - slider.Y + start * 80 + chaptersMaxHeightOffset
-		for n = start, math.min(listCount, start + 8) do
-			if y + 80 > 95 + chaptersMaxHeightOffset then
-				local i = Settings.ChapterSorting ~= "N->1" and n or listCount - n + 1
+		y = shift - slider.Y + start * 80 + topOff
+		for n = start, math.min(pageCount, start + 8) do
+			if y + 80 > 95 + topOff then
+				local i = pageRowToReal(n)
 				if selectedManga.ParserID ~= "IMPORTED" then
 					if ChapterSaver.check(chaptersList[i]) then
 						if CheckIcon and CheckIcon.e then
@@ -658,9 +804,27 @@ function Details.draw()
 		end
 		local item = detailsSelector.getSelected()
 		if item ~= 0 then
-			y = shift - slider.Y + item * 80 + chaptersMaxHeightOffset
-			if y + 80 > 95 + chaptersMaxHeightOffset and selectedManga.ParserID ~= "IMPORTED" then
+			y = shift - slider.Y + item * 80 + topOff
+			if y + 80 > 95 + topOff and selectedManga.ParserID ~= "IMPORTED" then
 				Graphics.drawImage(929, y + 7, ButtonsIcons.Square.e)
+			end
+		end
+		if isPaginated() then
+			local barY = 95 + chaptersMaxHeightOffset
+			Graphics.fillRect(260, 955, barY, barY + PAGINATION_H, backgroundColor)
+			local onAccentAlpha = WithAlpha(COLOR_ON_ACCENT, Alpha)
+			local surf2Alpha = WithAlpha(COLOR_SURFACE2, Alpha)
+			for _, c in ipairs(paginationChips()) do
+				local bg = c.active and accentColor or surf2Alpha
+				local fg = c.active and onAccentAlpha or (c.disabled and WithAlpha(COLOR_SUBFONT, math.floor(Alpha * 0.45)) or textColor)
+				UI.roundRect(c.x0, c.y0, c.x1, c.y1, 8, bg)
+				local tw = Font.getTextWidth(FONT13, c.label)
+				Font.print(FONT13, math.floor((c.x0 + c.x1 - tw) / 2), c.y0 + 7, c.label, fg)
+			end
+			local pHint = string.format("%d/%d", epPage, getTotalPages())
+			Font.print(FONT13, 948 - Font.getTextWidth(FONT13, pHint), barY + 11, pHint, secondTextColor)
+			if COLOR_DIVIDER then
+				Graphics.fillRect(270, 950, barY + PAGINATION_H - 1, barY + PAGINATION_H, WithAlpha(COLOR_DIVIDER, Alpha))
 			end
 		end
 		if #descriptionWordList > 0 and chaptersMaxHeightOffset > 0 then
@@ -730,8 +894,8 @@ function Details.draw()
 			Graphics.fillRect(0, 960, 89, 90, WithAlpha(COLOR_DIVIDER, Alpha))
 		end
 		Graphics.fillRect(954, 960, 90, 544, backgroundColor)
-		if status == "START" and #chaptersList > 5 then
-			UI.scrollbar(954, 94 + chaptersMaxHeightOffset, 538, slider.Y + 15, #chaptersList * 80, 544 - (94 + chaptersMaxHeightOffset))
+		if status == "START" and pageCount > 5 then
+			UI.scrollbar(954, 94 + topOff, 538, slider.Y + 15, pageCount * 80, 544 - (94 + topOff))
 		end
 	end
 end
@@ -760,10 +924,8 @@ function Details.getSelectedChapterIndex()
 	if id == 0 then
 		return nil
 	end
-	if Settings.ChapterSorting == "N->1" then
-		id = #chaptersList - id + 1
-	end
-	return id
+	local real = pageRowToReal(id)
+	return real > 0 and real or nil
 end
 
 ---Forces "Continue" button & counters to be recalculated (after marking chapters)

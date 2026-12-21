@@ -574,7 +574,7 @@ local function chipLayout()
 	local groups, items, total = activeGroups(), {}, 0
 	local sel = 1
 	for i, g in ipairs(groups) do
-		local w = Font.getTextWidth(FONT16, langChipLabel(g)) + 24
+		local w = Font.getTextWidth(FONT16, langChipLabel(g)) + 32
 		items[i] = {g = g, w = w}
 		total = total + w + 8
 		if g.id == Ext.lang then
@@ -867,7 +867,7 @@ function Ext.input(oldPad, pad, oldTouch, touch)
 	if oldTouch.x and not touch.x and oldTouch.y > 56 and oldTouch.y < 96 then
 		local x = X0
 		for i, t in ipairs(TABS) do
-			local w = Font.getTextWidth(FONT16, Ext.tabLabel(i)) + 24
+			local w = Font.getTextWidth(FONT16, Ext.tabLabel(i)) + 32
 			if oldTouch.x >= x and oldTouch.x <= x + w then
 				Ext.tab = i
 				Ext.list:reset()

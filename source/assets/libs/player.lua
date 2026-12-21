@@ -255,6 +255,32 @@ local function loadSubtitleTrack(idx)
 	end
 end
 
+local MAX_SUPPORTED_HEIGHT = 720
+
+local function streamHeight(s)
+	if type(s) ~= "table" then
+		return 0
+	end
+	if tonumber(s.height) and tonumber(s.height) > 0 then
+		return tonumber(s.height)
+	end
+	if Extractors and Extractors.parseHeight and s.quality then
+		local h = Extractors.parseHeight(s.quality)
+		if h and h > 0 then
+			return h
+		end
+	end
+	local u = tostring(s.url or ""):lower()
+	local uh = tonumber(u:match("[/_%-%.](2160)p") or u:match("[/_%-%.](1440)p") or u:match("[/_%-%.](1080)p"))
+	return uh or 0
+end
+
+local function notifyAbove720p()
+	if Notifications and Notifications.push then
+		Notifications.push("Anikio only supports up to 720p yet", 2600, "warn")
+	end
+end
+
 local function isNetworkStream(s)
 	return type(s) == "table" and type(s.url) == "string" and s.url:match("^https?://") ~= nil
 end
@@ -264,6 +290,14 @@ local function openCurrentStream(resumeMs, keepReconnectCount)
 	if not s or not s.url then
 		status = STATE.ERROR
 		errorMsg = T("NO_PAGES", "No playable video stream available")
+		showOsd()
+		return
+	end
+	local sh = streamHeight(s)
+	if sh > MAX_SUPPORTED_HEIGHT then
+		notifyAbove720p()
+		status = STATE.ERROR
+		errorMsg = "Anikio only supports up to 720p yet (" .. tostring(sh) .. "p is not supported)."
 		showOsd()
 		return
 	end
@@ -543,51 +577,60 @@ local function stepEpisode(delta)
 	jumpToEpisode(epIndex + delta)
 end
 
-local function openOptionsSheet()
-	PlayerSheet.open({
+local function onSheetAction(action, val)
+	if action == "stream" then
+		local cand = streams[val]
+		if streamHeight(cand) > MAX_SUPPORTED_HEIGHT then
+			notifyAbove720p()
+			return
+		end
+		streamIdx = val
+		openCurrentStream(positionMs)
+	elseif action == "subtitle" then
+		loadSubtitleTrack(val)
+	elseif action == "episode" then
+		jumpToEpisode(val)
+	end
+end
+
+local function sheetConfig()
+	return {
 		streams = streams,
 		streamIdx = streamIdx,
 		subTracks = subTracks,
 		subIdx = subIdx,
 		episodes = episodes,
 		epIndex = epIndex
-	}, function(action, val)
-		if action == "stream" then
-			streamIdx = val
-			openCurrentStream(positionMs)
-		elseif action == "subtitle" then
-			loadSubtitleTrack(val)
-		elseif action == "episode" then
-			jumpToEpisode(val)
-		end
-	end)
+	}
 end
 
--- Tappable transport buttons layout on the OSD time row (centered between elapsed and remaining/total)
+local function openOptionsSheet()
+	PlayerSheet.open(sheetConfig(), onSheetAction)
+end
+
+-- Equal-sized finger-friendly transport buttons centered on the bottom OSD control row
 local function transportButtons()
 	local stepSec = (Settings and Settings.SeekStepSeconds) or Config.SEEK_STEP_SECONDS or 10
 	local skipSec = (Settings and Settings.SkipIntroSeconds) or Config.SKIP_INTRO_SECONDS or 85
+	local BTN_W = 84
+	local BTN_H = 40
 	local btns = {}
 	if epIndex > 1 then
-		btns[#btns + 1] = {id = "prev", label = "|‹", w = 44}
+		btns[#btns + 1] = {id = "prev", label = "|‹", w = BTN_W}
 	end
-	btns[#btns + 1] = {id = "rew", label = "-" .. stepSec .. "s", w = 54}
-	btns[#btns + 1] = {id = "play", label = (status == STATE.PAUSED) and "Play" or "Pause", w = 68, primary = true}
-	btns[#btns + 1] = {id = "fwd", label = "+" .. stepSec .. "s", w = 54}
-	btns[#btns + 1] = {id = "skip", label = "+" .. skipSec .. "s", w = 60, accent = true}
+	btns[#btns + 1] = {id = "rew", label = "-" .. stepSec .. "s", w = BTN_W}
+	btns[#btns + 1] = {id = "play", label = (status == STATE.PAUSED) and "Play" or "Pause", w = BTN_W, primary = true}
+	btns[#btns + 1] = {id = "fwd", label = "+" .. stepSec .. "s", w = BTN_W}
+	btns[#btns + 1] = {id = "skip", label = "+" .. skipSec .. "s", w = BTN_W, accent = true}
 	if epIndex < #episodes then
-		btns[#btns + 1] = {id = "next", label = "›|", w = 44}
+		btns[#btns + 1] = {id = "next", label = "›|", w = BTN_W}
 	end
-	btns[#btns + 1] = {id = "opts", label = "Opts", w = 54}
-	local gap = 8
-	local totalW = -gap
-	for _, b in ipairs(btns) do
-		totalW = totalW + b.w + gap
-	end
+	local gap = 10
+	local totalW = #btns * BTN_W + math.max(0, #btns - 1) * gap
 	local x = math.floor(480 - totalW / 2)
 	for _, b in ipairs(btns) do
-		b.x0, b.x1, b.y0, b.y1 = x, x + b.w, 480, 508
-		x = x + b.w + gap
+		b.x0, b.x1, b.y0, b.y1 = x, x + BTN_W, 468, 468 + BTN_H
+		x = x + BTN_W + gap
 	end
 	return btns
 end
@@ -607,8 +650,6 @@ local function runTransport(id)
 		seekBy(skipSec * 1000)
 	elseif id == "next" then
 		stepEpisode(1)
-	elseif id == "opts" then
-		openOptionsSheet()
 	end
 end
 
@@ -672,11 +713,11 @@ function VideoPlayer.input(oldPad, pad, oldTouch, touch)
 		holdSeekInterval = 320
 	end
 
-	-- Touch: debounced scrubber drag, Auto-Next card tap, on-screen transport buttons, double-tap seek, or OSD toggle
+	-- Touch: debounced scrubber drag, Auto-Next card tap, top-bar Opts & Server pill, transport buttons, double-tap seek, or OSD toggle
 	if touch and touch.x then
 		local isNew = not (oldTouch and oldTouch.x)
-		-- Touch on Auto-Next card (bottom-right: x=610..936, y=316..428)
-		if isNew and autoNextRemaining > 0 and touch.x >= 610 and touch.x <= 936 and touch.y >= 316 and touch.y <= 428 then
+		-- Touch on Auto-Next card (bottom-right: x=608..936, y=300..412)
+		if isNew and autoNextRemaining > 0 and touch.x >= 608 and touch.x <= 936 and touch.y >= 300 and touch.y <= 412 then
 			if touch.x < 780 then
 				stepEpisode(1)
 			else
@@ -686,8 +727,13 @@ function VideoPlayer.input(oldPad, pad, oldTouch, touch)
 			end
 			return
 		end
+		-- Top bar: flat vertical three-dots Options button (right edge)
+		if isNew and osdVisible and touch.y >= 4 and touch.y <= 56 and touch.x >= 902 and touch.x <= 954 then
+			openOptionsSheet()
+			return
+		end
 		-- Scrubber drag: update preview smoothly, commit seek on lift
-		if (scrubbing or (osdVisible and isNew and touch.y >= 446 and touch.y <= 479 and touch.x >= 32 and touch.x <= 928)) and durationMs > 0 then
+		if (scrubbing or (osdVisible and isNew and touch.y >= 428 and touch.y <= 462 and touch.x >= 32 and touch.x <= 928)) and durationMs > 0 then
 			scrubbing = true
 			local ratio = math.max(0, math.min(1, (touch.x - 40) / 880))
 			scrubPreviewMs = math.floor(durationMs * ratio)
@@ -695,8 +741,8 @@ function VideoPlayer.input(oldPad, pad, oldTouch, touch)
 			return
 		end
 		if isNew then
-			-- Tappable on-screen transport strip when OSD is visible
-			if osdVisible and touch.y >= 478 and touch.y <= 512 then
+			-- Tappable equal-sized transport controls when OSD is visible
+			if osdVisible and touch.y >= 464 and touch.y <= 512 then
 				for _, b in ipairs(transportButtons()) do
 					if touch.x >= b.x0 and touch.x <= b.x1 then
 						runTransport(b.id)
@@ -777,6 +823,16 @@ function VideoPlayer.update()
 				end
 				if info.width and info.width > 0 then
 					videoW, videoH = info.width, info.height
+					if info.height and info.height > MAX_SUPPORTED_HEIGHT then
+						if Player and Player.close then
+							pcall(Player.close)
+						end
+						notifyAbove720p()
+						status = STATE.ERROR
+						errorMsg = "Anikio only supports up to 720p yet (" .. tostring(info.height) .. "p is not supported)."
+						showOsd()
+						return
+					end
 				end
 				if info.vCodec and info.vCodec ~= "" then
 					activeVCodec = info.vCodec
@@ -891,7 +947,7 @@ local function drawSubtitles()
 	if #lines == 0 then
 		return
 	end
-	local baseY = math.floor(506 - 78 * osdAlpha) - (#lines * lineH)
+	local baseY = math.floor(506 - 96 * osdAlpha) - (#lines * lineH)
 	local white = Color.new(255, 255, 255)
 	local shadow = Color.new(0, 0, 0, 225)
 	for i, line in ipairs(lines) do
@@ -913,14 +969,14 @@ local function drawSubtitles()
 end
 
 local function drawBatteryIcon(x, y, pct, alpha)
-	local bw, bh = 22, 12
-	local border = Color.new(210, 220, 240, math.floor(220 * alpha))
+	local bw, bh = 28, 16
+	local border = Color.new(210, 220, 240, math.floor(225 * alpha))
 	if Graphics.fillEmptyRect then
 		Graphics.fillEmptyRect(x, x + bw, y, y + bh, border)
 	else
 		Graphics.fillRect(x, x + bw, y, y + bh, Color.new(50, 56, 76, math.floor(200 * alpha)))
 	end
-	Graphics.fillRect(x + bw, x + bw + 3, y + 3, y + bh - 3, border)
+	Graphics.fillRect(x + bw, x + bw + 3, y + 4, y + bh - 4, border)
 	local fillCol
 	if pct <= 15 then
 		fillCol = Color.new(245, 86, 108, math.floor(255 * alpha))
@@ -933,12 +989,22 @@ local function drawBatteryIcon(x, y, pct, alpha)
 	Graphics.fillRect(x + 2, x + 2 + fw, y + 2, y + bh - 2, fillCol)
 end
 
+local function drawVerticalDotsIcon(cx, cy, color)
+	for _, dy in ipairs({-7, 0, 7}) do
+		if Graphics.fillCircle then
+			Graphics.fillCircle(cx, cy + dy, 2, color)
+		else
+			Graphics.fillRect(cx - 2, cx + 2, cy + dy - 2, cy + dy + 2, color)
+		end
+	end
+end
+
 local function drawAutoNextCard()
 	if autoNextRemaining <= 0 or epIndex >= #episodes then
 		return
 	end
 	local nextEp = episodes[epIndex + 1]
-	local x0, y0, x1, y1 = 608, 316, 936, 428
+	local x0, y0, x1, y1 = 608, 300, 936, 412
 	local accent = COLOR_ACCENT or Color.new(64, 156, 255)
 	local surface = COLOR_SURFACE or Color.new(24, 29, 48)
 	local surface2 = COLOR_SURFACE2 or Color.new(36, 44, 72)
@@ -1075,22 +1141,28 @@ function VideoPlayer.draw()
 		-- Top gradient scrim
 		drawGradientScrimTop(76, math.floor(210 * a))
 
-		-- Right side of top bar (computed first so left title ellipsizes cleanly without colliding)
-		local rx = 938
+		-- Right side of top bar (vertically center-aligned on cy = 28)
+		local rx = 944
 		local whiteA = Color.new(245, 248, 255, math.floor(255 * a))
 		local subA = Color.new(178, 192, 224, math.floor(245 * a))
 		local pillBg = Color.new(28, 34, 56, math.floor(215 * a))
+
+		-- Flat vertical three-dots Options icon at far right of top bar
+		local optW = 32
+		rx = rx - optW
+		drawVerticalDotsIcon(rx + math.floor(optW / 2), 28, whiteA)
+		rx = rx - 14
 
 		if getBattery then
 			local okB, pct = pcall(getBattery)
 			if okB and pct then
 				local bStr = tostring(pct) .. "%"
-				local bw = Font.getTextWidth(FONT13 or FONT16, bStr)
+				local bw = Font.getTextWidth(FONT16, bStr)
 				rx = rx - bw
-				Font.print(FONT13 or FONT16, rx, 19, bStr, whiteA)
-				rx = rx - 30
-				drawBatteryIcon(rx, 21, pct, a)
-				rx = rx - 12
+				Font.print(FONT16, rx, 20, bStr, whiteA)
+				rx = rx - 36
+				drawBatteryIcon(rx, 20, pct, a)
+				rx = rx - 16
 			end
 		end
 		if getTime then
@@ -1099,7 +1171,7 @@ function VideoPlayer.draw()
 				local tStr = string.format("%02d:%02d", h, mn)
 				local tw = Font.getTextWidth(FONT16, tStr)
 				rx = rx - tw
-				Font.print(FONT16, rx, 17, tStr, whiteA)
+				Font.print(FONT16, rx, 20, tStr, whiteA)
 				rx = rx - 14
 			end
 		end
@@ -1110,38 +1182,11 @@ function VideoPlayer.draw()
 			if activeVCodec ~= "" then parts[#parts + 1] = activeVCodec end
 			if activeFps > 0 then parts[#parts + 1] = activeFps .. " fps" end
 			local statStr = table.concat(parts, " · ")
-			local sw = Font.getTextWidth(FONT13 or FONT16, statStr) + 16
+			local sw = Font.getTextWidth(FONT13 or FONT16, statStr) + 18
 			rx = rx - sw
-			fillRoundRect(rx, 16, rx + sw, 38, 11, pillBg)
-			Font.print(FONT13 or FONT16, rx + 8, 19, statStr, subA)
-			rx = rx - 8
-		end
-
-		-- Stream quality / server / offline pill
-		local curStream = streams[streamIdx]
-		if curStream then
-			local badgeParts = {}
-			if curStream.offline then
-				badgeParts[#badgeParts + 1] = "OFFLINE"
-			elseif curStream.server and curStream.server ~= "" then
-				badgeParts[#badgeParts + 1] = curStream.server
-			end
-			if curStream.quality and curStream.quality ~= "" then
-				badgeParts[#badgeParts + 1] = curStream.quality
-			end
-			if curStream.subOrDub and curStream.subOrDub ~= "" then
-				badgeParts[#badgeParts + 1] = string.upper(curStream.subOrDub)
-			end
-			local badge = table.concat(badgeParts, " · ")
-			if badge ~= "" then
-				local bw = Font.getTextWidth(FONT13 or FONT16, badge) + 18
-				rx = rx - bw
-				local bg = curStream.offline and Color.new(26, 86, 60, math.floor(225 * a)) or pillBg
-				local fg = curStream.offline and Color.new(120, 240, 180, math.floor(255 * a)) or Color.new(148, 206, 255, math.floor(255 * a))
-				fillRoundRect(rx, 16, rx + bw, 38, 11, bg)
-				Font.print(FONT13 or FONT16, rx + 9, 19, badge, fg)
-				rx = rx - 14
-			end
+			fillRoundRect(rx, 17, rx + sw, 39, 11, pillBg)
+			Font.print(FONT13 or FONT16, rx + 9, 21, statStr, subA)
+			rx = rx - 10
 		end
 
 		-- Left side of top bar: Series sub-label + Episode title (ellipsized cleanly to rx)
@@ -1163,10 +1208,10 @@ function VideoPlayer.draw()
 		end
 
 		-- Bottom gradient scrim
-		drawGradientScrimBottom(430, math.floor(225 * a))
+		drawGradientScrimBottom(412, math.floor(225 * a))
 
 		-- Rounded scrubber track + buffered fill + played fill + circular thumb
-		local bx0, bx1, by, bh = 40, 920, 464, 7
+		local bx0, bx1, by, bh = 40, 920, 446, 7
 		local displayPosMs = scrubbing and scrubPreviewMs or positionMs
 		fillRoundRect(bx0, by, bx1, by + bh, 3, Color.new(70, 78, 102, math.floor(200 * a)))
 		if durationMs > 0 then
@@ -1202,32 +1247,25 @@ function VideoPlayer.draw()
 			end
 		end
 
-		-- Option A time row: elapsed left, centered quick touch buttons, -remaining / total right
+		-- Option A time row: elapsed left, centered equal-size touch controls, -remaining / total right
 		local elapsedStr = formatTime(displayPosMs)
-		Font.print(FONT16, 40, 484, elapsedStr, whiteA)
+		Font.print(FONT16, 40, 480, elapsedStr, whiteA)
 
-		-- Tappable transport buttons centered on the time row
+		-- Flat equal-sized transport buttons centered on the bottom gradient scrim
+		local btnFont = BONT16 or FONT16
 		for _, b in ipairs(transportButtons()) do
-			local bg
 			local fg = whiteA
 			if b.primary then
 				local acR, acG, acB = 64, 156, 255
 				if Color and Color.getR and accent then
 					acR, acG, acB = Color.getR(accent), Color.getG(accent), Color.getB(accent)
 				end
-				bg = Color.new(acR, acG, acB, math.floor(235 * a))
-				if Color and Color.getR and onAccent then
-					fg = Color.new(Color.getR(onAccent), Color.getG(onAccent), Color.getB(onAccent), math.floor(255 * a))
-				end
+				fg = Color.new(acR, acG, acB, math.floor(255 * a))
 			elseif b.accent then
-				bg = Color.new(30, 70, 130, math.floor(220 * a))
-				fg = Color.new(160, 215, 255, math.floor(255 * a))
-			else
-				bg = Color.new(30, 36, 58, math.floor(200 * a))
+				fg = Color.new(150, 210, 255, math.floor(255 * a))
 			end
-			fillRoundRect(b.x0, b.y0, b.x1, b.y1, 10, bg)
-			local tw = Font.getTextWidth(FONT13 or FONT16, b.label)
-			Font.print(FONT13 or FONT16, math.floor((b.x0 + b.x1 - tw) / 2), b.y0 + 6, b.label, fg)
+			local tw = Font.getTextWidth(btnFont, b.label)
+			Font.print(btnFont, math.floor((b.x0 + b.x1 - tw) / 2), b.y0 + 10, b.label, fg)
 		end
 
 		local rightTimeStr
@@ -1238,7 +1276,7 @@ function VideoPlayer.draw()
 			rightTimeStr = "--:--"
 		end
 		local rtw = Font.getTextWidth(FONT16, rightTimeStr)
-		Font.print(FONT16, 920 - rtw, 484, rightTimeStr, Color.new(210, 220, 240, math.floor(255 * a)))
+		Font.print(FONT16, 920 - rtw, 480, rightTimeStr, Color.new(210, 220, 240, math.floor(255 * a)))
 
 		-- Bottom control hints with Vita button icons
 		local stepSec = (Settings and Settings.SeekStepSeconds) or Config.SEEK_STEP_SECONDS or 10
@@ -1247,10 +1285,10 @@ function VideoPlayer.draw()
 		local hint = string.format("✕/START Play/Pause   ◀▶ ±%ds   ▲▼ Vol   □ +%ds   △ Options%s   ○ Back", stepSec, skipSec, epHint)
 		local hintCol = Color.new(172, 184, 214, math.floor(240 * a))
 		if UI and UI.textCenterButtons and ButtonsIcons then
-			UI.textCenterButtons(FONT13 or FONT16, 480, 517, hint, hintCol)
+			UI.textCenterButtons(FONT13 or FONT16, 480, 518, hint, hintCol)
 		else
 			local hw = Font.getTextWidth(FONT13 or FONT16, hint)
-			Font.print(FONT13 or FONT16, math.max(24, math.floor((960 - hw) / 2)), 517, hint, hintCol)
+			Font.print(FONT13 or FONT16, math.max(24, math.floor((960 - hw) / 2)), 518, hint, hintCol)
 		end
 	end
 

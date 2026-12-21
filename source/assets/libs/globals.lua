@@ -419,14 +419,14 @@ function DrawManga(x, y, Manga)
 		else
 			local shadow = ColorA(0, 0, 0, 160)
 			if Manga.PrintName.f and Manga.PrintName.f ~= "" then
-				if y1 - 45 < 544 and y1 - 45 > -16 then
-					Font.print(BONT16, x0 + 9, y1 - 44, Manga.PrintName.f, shadow)
-					Font.print(BONT16, x0 + 8, y1 - 45, Manga.PrintName.f, COLOR_WHITE)
+				if y1 - 47 < 544 and y1 - 47 > -16 then
+					Font.print(BONT16, x0 + 11, y1 - 46, Manga.PrintName.f, shadow)
+					Font.print(BONT16, x0 + 10, y1 - 47, Manga.PrintName.f, COLOR_WHITE)
 				end
 			end
-			if y1 - 25 < 544 and y1 - 25 > -16 then
-				Font.print(BONT16, x0 + 9, y1 - 24, Manga.PrintName.s, shadow)
-				Font.print(BONT16, x0 + 8, y1 - 25, Manga.PrintName.s, COLOR_WHITE)
+			if y1 - 27 < 544 and y1 - 27 > -16 then
+				Font.print(BONT16, x0 + 11, y1 - 26, Manga.PrintName.s, shadow)
+				Font.print(BONT16, x0 + 10, y1 - 27, Manga.PrintName.s, COLOR_WHITE)
 			end
 		end
 	end
