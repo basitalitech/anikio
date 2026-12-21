@@ -196,7 +196,7 @@ function Diag.hitch(ms, fontWarmup)
 		return
 	end
 	hitches = hitches + 1
-	local where = AppMode == READER and "reader" or tostring(Menu and Menu.getMode and Menu.getMode())
+	local where = AppMode == PLAYER and "player" or tostring(Menu and Menu.getMode and Menu.getMode())
 	local heavy, heavyMs = nil, 0
 	for k, v in pairs(steps) do
 		if v > heavyMs then

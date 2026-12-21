@@ -1,11 +1,11 @@
----Download history: finished, failed and canceled chapter downloads (Downloads tab > History).
----Only a list: clearing it never touches the downloaded chapters.
+---Download history: finished, failed and canceled episode downloads (Downloads tab > History).
+---Only a log: clearing it never touches downloaded episodes.
 DownloadHistory = {}
 
 local PATH = "ux0:data/anikio/download_history.dat"
 local MAX = 300
 
-local entries = nil -- newest first: {t, manga, chapter, parser, link, status = "ok" | "failed" | "canceled", pages}
+local entries = nil -- newest first: {t, manga, chapter, chapterLink, parser, link, status, sizeBytes, quality, err}
 
 local function load()
 	if not entries then
@@ -21,7 +21,7 @@ end
 
 local version = 0
 
----@param task table ChapterSaver task (MangaName, ChapterName, Manga, page_count)
+---@param task table ChapterSaver task
 ---@param status string "ok" | "failed" | "canceled"
 function DownloadHistory.add(task, status)
 	if not task or task.Type ~= "Download" then
@@ -33,10 +33,13 @@ function DownloadHistory.add(task, status)
 		t = Clock.now(),
 		manga = task.MangaName or manga.Name or "?",
 		chapter = task.ChapterName or "?",
+		chapterLink = task.ChapterLink,
 		parser = manga.ParserID,
 		link = manga.Link,
 		status = status,
-		pages = task.page_count
+		sizeBytes = task.sizeBytes or 0,
+		quality = task.quality,
+		err = status == "failed" and task.ErrorMsg or nil
 	})
 	while #list > MAX do
 		table.remove(list)
@@ -53,7 +56,6 @@ function DownloadHistory.count()
 	return #load()
 end
 
----Removes one entry (index in DownloadHistory.list())
 function DownloadHistory.remove(i)
 	local list = load()
 	if list[i] then
@@ -63,19 +65,17 @@ function DownloadHistory.remove(i)
 	end
 end
 
----Empties the history; downloaded chapters stay where they are
 function DownloadHistory.clear()
 	entries = {}
 	version = version + 1
 	save()
 end
 
----Changes whenever the list changes (screens cache their rows on it)
 function DownloadHistory.version()
 	return version
 end
 
----The manga of an entry, when it is still known to the app (library or cache)
+---The anime of an entry, when it is still known to the app (library or cache)
 function DownloadHistory.findManga(entry)
 	if not entry or not entry.parser or not entry.link then
 		return nil
@@ -84,6 +84,24 @@ function DownloadHistory.findManga(entry)
 		if m.ParserID == entry.parser and m.Link == entry.link then
 			return m
 		end
+	end
+	return nil
+end
+
+---Resolves the episode object for a history entry so failed/canceled downloads can be retried
+function DownloadHistory.findChapter(entry)
+	local manga = DownloadHistory.findManga(entry)
+	if not manga then
+		return nil
+	end
+	local chapters = Cache.loadChapters(manga, true) or {}
+	for i = 1, #chapters do
+		if (entry.chapterLink and chapters[i].Link == entry.chapterLink) or chapters[i].Name == entry.chapter then
+			return chapters[i], manga
+		end
+	end
+	if entry.chapterLink then
+		return {Name = entry.chapter or "Episode", Link = entry.chapterLink, Manga = manga}, manga
 	end
 	return nil
 end

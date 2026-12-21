@@ -1,4 +1,4 @@
----Mihon-style screens added by Otakio: Updates, History, Extensions and Global search.
+---Anikio screens: Updates, History, Extensions and Global search.
 Screens = {}
 
 local floor, max, min, abs, ceil = math.floor, math.max, math.min, math.abs, math.ceil
@@ -7,7 +7,8 @@ local X1 = 944
 local TOP = 64
 
 local function L()
-	return Language[Settings.Language].OTAKIO
+	local ls = Language[Settings.Language]
+	return ls.ANIKIO or ls.OTAKIO
 end
 
 local function pressed(pad, oldPad, btn)
@@ -234,14 +235,12 @@ end
 local function openUpdate(row)
 	local chapter, chapters, idx, manga = Updates.resolve(row.entry)
 	if not manga then
-		Notifications.push(L().MANGA_NOT_FOUND)
+		Notifications.push(L().MANGA_NOT_FOUND, nil, "warn")
 		return
 	end
-	if chapters and idx then
+	if chapters and idx and VideoPlayer and VideoPlayer.playEpisode then
 		freeThumbs()
-		Cache.makeHistory(manga)
-		Reader.load(chapters, idx)
-		AppMode = READER
+		VideoPlayer.playEpisode(chapters, idx, manga)
 	else
 		Details.setManga(manga)
 	end
@@ -302,24 +301,34 @@ function Upd.draw()
 		end
 		drawThumb(manga, X0 + 14, y + 7, 38, 57)
 		-- same row type as Browse, Extensions and Downloads: title in FONT20, details in FONT16
-		UI.text(FONT20, X0 + 66, y + 9, row.entry.MangaName, COLOR_FONT, 600)
-		UI.text(FONT16, X0 + 66, y + 39, row.entry.ChapterName, COLOR_SUBFONT, 600)
-		UI.textRight(FONT16, X1 - 16, y + 12, Clock.relative(row.entry.Date), COLOR_SUBFONT)
+		UI.text(FONT20, X0 + 66, y + 8, row.entry.MangaName, COLOR_FONT, 590)
+		UI.text(FONT16, X0 + 66, y + 36, row.entry.ChapterName, COLOR_SUBFONT, 590)
+		UI.textRight(FONT13, X1 - 16, y + 12, Clock.relative(row.entry.Date), COLOR_SUBFONT)
 		if manga then
 			local chapter = {Link = row.entry.ChapterLink, Manga = manga}
 			if ChapterSaver.check(chapter) then
-				UI.textRight(BONT16, X1 - 16, y + 38, "✓", COLOR_SUCCESS)
+				if CheckIcon and CheckIcon.e then
+					Graphics.drawImage(X1 - 40, y + 34, CheckIcon.e, COLOR_SUCCESS)
+				else
+					UI.textRight(BONT16, X1 - 16, y + 36, "✓", COLOR_SUCCESS)
+				end
 			else
 				local d = ChapterSaver.is_downloading(chapter)
 				if d then
-					local pct = d.page_count and d.page_count > 0 and math.ceil(100 * d.page / d.page_count) or 0
-					UI.textRight(FONT16, X1 - 16, y + 38, pct .. "%", COLOR_ACCENT)
+					local frac = d.progress or (d.page_count and d.page_count > 0 and (d.page / d.page_count) or 0)
+					if d.stage == "resolving" then
+						UI.progressIndeterminate(X0 + 66, y + 62, X1 - 76, 4, COLOR_SURFACE2, COLOR_ACCENT)
+						UI.spinner(X1 - 28, y + 46, 7, COLOR_ACCENT)
+					else
+						UI.progress(X0 + 66, y + 62, X1 - 76, 4, frac, COLOR_SURFACE2, COLOR_ACCENT)
+						UI.textRight(BONT16, X1 - 16, y + 36, math.floor(100 * frac + 0.5) .. "%", COLOR_ACCENT)
+					end
 				end
 			end
 		end
 	end)
 	Graphics.fillRect(Config.RAIL_WIDTH, 960, 0, TOP - 4, COLOR_BACK)
-	UI.header(L().UPDATES, #Updates.getList() > 0 and tostring(#Updates.getList()) or nil)
+	UI.header(L().UPDATES, #Updates.getList() > 0 and tostring(#Updates.getList()) or nil, nil, TOP - 5)
 	if LibraryRefresh.current then
 		UI.textRight(FONT16, X1 - 30, 22, string.format(L().REFRESHING, LibraryRefresh.current, LibraryRefresh.total), COLOR_SUBFONT)
 		UI.spinner(X1 - 12, 32, 7)
@@ -347,7 +356,7 @@ local function historyInfo(manga, lazy)
 		end
 		Hist.loadsLeft = Hist.loadsLeft - 1
 	end
-	info = {chapter = nil, page = nil}
+	info = {chapter = nil, page = nil, epProg = nil}
 	if not Cache.BookmarksLoaded(manga) then
 		Cache.loadBookmarks(manga)
 	end
@@ -361,8 +370,8 @@ local function historyInfo(manga, lazy)
 				info.chapter = chapters[i].Name
 				info.index = i
 				info.total = #chapters
-				local b = Cache.getBookmark(chapters[i])
-				info.page = b
+				info.page = Cache.getBookmark(chapters[i])
+				info.epProg = Cache.getEpisodeProgress and Cache.getEpisodeProgress(chapters[i]) or nil
 				break
 			end
 		end
@@ -388,13 +397,14 @@ local function resume(manga)
 	end
 	local info = historyInfo(manga)
 	local idx = info.index or 1
-	if info.page == true and chapters[idx + 1] then
+	local done = info.page == true or (info.epProg and info.epProg.watched)
+	if done and chapters[idx + 1] then
 		idx = idx + 1
 	end
 	freeThumbs()
-	Cache.makeHistory(manga)
-	Reader.load(chapters, idx)
-	AppMode = READER
+	if VideoPlayer and VideoPlayer.playEpisode then
+		VideoPlayer.playEpisode(chapters, idx, manga)
+	end
 end
 
 function Hist.input(oldPad, pad, oldTouch, touch)
@@ -443,25 +453,42 @@ function Hist.draw()
 		UI.text(FONT20, X0 + 70, y + 6, manga.Name, COLOR_FONT, 560)
 		local info = historyInfo(manga, true) or {}
 		local sub
+		local progFrac = nil
 		if info.chapter then
 			sub = info.chapter
-			if type(info.page) == "number" then
-				sub = sub .. "  ·  " .. Language[Settings.Language].DETAILS.PAGE .. info.page
+			local ep = info.epProg
+			if ep and ep.watched then
+				sub = sub .. "  ·  ✓"
+				progFrac = 1
+			elseif ep and (ep.posMs or 0) > 0 then
+				sub = sub .. "  ·  " .. FormatDurationMs(ep.posMs)
+				if (ep.durMs or 0) > 0 then
+					sub = sub .. " / " .. FormatDurationMs(ep.durMs)
+					progFrac = math.max(0, math.min(1, ep.posMs / ep.durMs))
+				end
 			elseif info.page == true then
 				sub = sub .. "  ·  ✓"
+				progFrac = 1
+			elseif type(info.page) == "number" and info.page > 0 then
+				sub = sub .. "  ·  " .. FormatDurationSec(info.page)
 			end
 		else
 			local p = GetAnyParserByID(manga.ParserID)
 			sub = p and p.Name or manga.ParserID
 		end
-		UI.text(FONT16, X0 + 70, y + 34, sub, COLOR_SUBFONT, 560)
-		UI.text(FONT16, X0 + 70, y + 54, Clock.relative(Cache.getLastRead(manga)), COLOR_SUBFONT, 300)
+		UI.text(FONT16, X0 + 70, y + 32, sub, COLOR_SUBFONT, 560)
+		if progFrac then
+			UI.progress(X0 + 70, y + 58, X0 + 360, 4, progFrac, COLOR_SURFACE2, progFrac >= 1 and COLOR_SUCCESS or COLOR_ACCENT)
+			UI.text(FONT13, X0 + 374, y + 52, Clock.relative(Cache.getLastRead(manga)) or "", COLOR_SUBFONT, 240)
+		else
+			UI.text(FONT13, X0 + 70, y + 54, Clock.relative(Cache.getLastRead(manga)) or "", COLOR_SUBFONT, 300)
+		end
 		-- resume button
 		UI.roundRect(X1 - 130, y + 22, X1 - 16, y + 56, 17, COLOR_ACCENT)
 		UI.textCenter(BONT16, X1 - 73, y + 28, info.chapter and L().RESUME or L().START, COLOR_ON_ACCENT)
 	end)
 	Graphics.fillRect(Config.RAIL_WIDTH, 960, 0, TOP - 4, COLOR_BACK)
-	UI.header(L().HISTORY, Settings.Incognito and L().INCOGNITO_ON or nil)
+	UI.header(L().HISTORY, Settings.Incognito and L().INCOGNITO_ON or nil, nil, TOP - 5)
 end
 
 -------------------------------------------------------------------------------
@@ -788,8 +815,7 @@ function Ext.repoMenu()
 	local items = {
 		{label = L().REFRESH_REPOS, value = "refresh"},
 		{label = L().UPDATE_ALL, value = "updateall"},
-		{label = "+ " .. L().ADD_REPO, value = "add"},
-		{label = L().IMPORT_NOBORU_PARSERS, value = "noboru"}
+		{label = "+ " .. L().ADD_REPO, value = "add"}
 	}
 	-- setup skipped, done without a connection, or the repository removed: the same opt-in as the setup's last
 	-- screen. Nothing is added until the user picks it, and its subtitle names the repository (no built-in sources)
@@ -801,9 +827,6 @@ function Ext.repoMenu()
 		local sub
 		if r.builtin then
 			sub = st == "offline" and L().REPO_OFFLINE or L().REPO_BUILTIN
-		elseif st and st:find("^mihon:") then
-			local m, t = st:match("^mihon:(%d+)/(%d+)")
-			sub = string.format(L().REPO_MIHON, tonumber(m), tonumber(t))
 		else
 			sub = r.url .. (st == "error" and "  ⚠" or "")
 		end
@@ -831,9 +854,6 @@ function Ext.repoMenu()
 					Dialog.confirm(L().REPO_UNOFFICIAL_Q, L().REPO_UNOFFICIAL_MSG, add)
 				end
 			end
-		elseif item.value == "noboru" then
-			local n = Extensions.importNoboruParsers()
-			Notifications.push(string.format(L().IMPORTED_N, n))
 		elseif type(item.value) == "table" and not item.value.builtin then
 			Dialog.confirm(string.format(L().REMOVE_REPO_Q, item.value.name), item.value.url, function()
 				Extensions.removeRepo(item.value.url)
@@ -913,7 +933,7 @@ function Ext.update()
 	Panel.set(Panels.EXTENSIONS or {})
 end
 
-local ORIGIN_LABEL = {keiyoushi = "keiyoushi", yuzono = "yuzono", cursed = "Cursed", noboru = "Lua", otakio = "Otakio", manual = "Manual"}
+local ORIGIN_LABEL = {anikio = "Anikio", manual = "Manual", local_ext = "Local"}
 
 function Ext.draw()
 	Ext.list:draw(function(i, row, y, sel)
@@ -987,7 +1007,7 @@ function Ext.draw()
 	end
 	Graphics.fillRect(Config.RAIL_WIDTH, 960, 0, EXT_TOP - 4, COLOR_BACK)
 	local sub = Ext.query ~= "" and ('"' .. Ext.query .. '"') or nil
-	UI.header(L().EXTENSIONS, sub)
+	UI.header(L().EXTENSIONS, sub, nil, EXT_TOP - 5)
 	if Extensions.isRefreshing() then
 		UI.spinner(X1 - 12, 32, 7)
 	end
@@ -1241,7 +1261,7 @@ function GS.draw()
 		UI.emptyState((X0 + X1) / 2, 290, L().NO_RESULTS, nil, "(╥﹏╥)")
 	end
 	Graphics.fillRect(Config.RAIL_WIDTH, 960, 0, TOP - 4, COLOR_BACK)
-	UI.header(L().GLOBAL_SEARCH, '"' .. GS.query .. '"')
+	UI.header(L().GLOBAL_SEARCH, '"' .. GS.query .. '"', nil, TOP - 5)
 	local pendingCount = 0
 	for _, s in ipairs(GS.sections) do
 		if ParserManager.check(s.results) then

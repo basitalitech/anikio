@@ -122,9 +122,16 @@ function Panel.draw()
 	Graphics.fillRect(0, 960, 523 + y, 524 + y, COLOR_DIVIDER)
 	local x = 14
 	local hintColor = COLOR_SUBFONT
+	local fpsText = FrameStats.show and string.format("%d fps", FrameStats.fps) or nil
+	local maxX = fpsText and (936 - Font.getTextWidth(FONT13, fpsText)) or 946
 	for i = 1, #hints do
 		local v = hints[i]
 		if hints[v] then
+			local label = hints[v]
+			local estW = Font.getTextWidth(FONT13, label) + 28
+			if x + estW > maxX and i > 1 then
+				break
+			end
 			local x0 = x
 			if ButtonsIcons[v] then
 				local icon = ButtonIcon(v)
@@ -143,13 +150,12 @@ function Panel.draw()
 				Font.print(FONT13, x, 526 + y, v, hintColor)
 				x = x + Font.getTextWidth(FONT13, v) + 5
 			end
-			Font.print(FONT13, x, 526 + y, hints[hints[i]], hintColor)
-			x = x + Font.getTextWidth(FONT13, hints[hints[i]]) + 16
-			areas[#areas + 1] = {x0, x - 16, v}
+			Font.print(FONT13, x, 526 + y, label, hintColor)
+			x = x + Font.getTextWidth(FONT13, label) + 14
+			areas[#areas + 1] = {x0, x - 14, v}
 		end
 	end
-	if FrameStats.show then
-		local t = string.format("%d fps", FrameStats.fps)
-		Font.print(FONT13, 946 - Font.getTextWidth(FONT13, t), 526 + y, t, hintColor)
+	if fpsText then
+		Font.print(FONT13, 946 - Font.getTextWidth(FONT13, fpsText), 526 + y, fpsText, hintColor)
 	end
 end

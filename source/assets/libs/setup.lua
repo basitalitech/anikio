@@ -1,5 +1,5 @@
 ---First-run setup: a short sequence of dialogs for the essential settings
----(app language, source language, adult content, reading direction, orientation, confirm button, theme).
+---(app language, source languages, adult content, video quality, confirm button, theme).
 ---Circle goes back one step; every choice is saved as soon as it is made.
 Setup = {}
 
@@ -11,7 +11,9 @@ local function LS()
 end
 
 local function T(key)
-	return LS().OTAKIO[key] or Language.English.OTAKIO[key] or key
+	local l = LS().ANIKIO or LS().OTAKIO or {}
+	local en = Language.English.ANIKIO or Language.English.OTAKIO or {}
+	return l[key] or en[key] or key
 end
 
 local steps = {}
@@ -213,30 +215,19 @@ steps = {
 	},
 	{
 		title = function()
-			return LS().SETTINGS.ReaderDirection
+			return LS().SETTINGS.MaxVideoHeight or "Maximum video quality"
 		end,
-		hint = "SETUP_DIRECTION_HINT",
+		hint = "SETUP_QUALITY_HINT",
 		items = function()
-			return choices({"LEFT", "RIGHT", "DOWN", "WEBTOON"}, Settings.ReaderDirection, function(v)
-				return LS().READER[v]
+			return choices({720, 480, 360}, Settings.MaxVideoHeight or 720, function(v)
+				if v == 720 then
+					return "720p (Recommended)"
+				end
+				return tostring(v) .. "p"
 			end)
 		end,
 		apply = function(v)
-			Settings.ReaderDirection = v
-		end
-	},
-	{
-		title = function()
-			return LS().SETTINGS.ReaderOrientation
-		end,
-		hint = "SETUP_ORIENTATION_HINT",
-		items = function()
-			return choices({"Horizontal", "Vertical"}, Settings.Orientation, function(v)
-				return LS().READER[v]
-			end)
-		end,
-		apply = function(v)
-			Settings.Orientation = v
+			Settings.MaxVideoHeight = v
 		end
 	},
 	{

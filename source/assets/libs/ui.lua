@@ -1,4 +1,4 @@
----Otakio UI kit: drawing primitives and small widgets shared by every screen.
+---Anikio UI kit: drawing primitives and small widgets shared by every screen.
 UI = {}
 
 local fillRect = Graphics.fillRect
@@ -147,12 +147,46 @@ function UI.tag(x, y, text, bg, fg)
 	return w
 end
 
----Horizontal progress bar
+---Compact rounded pill badge (e.g. "720p", "HLS", "SUB", "OFFLINE"). Returns width.
+function UI.pill(x, y, text, bg, fg, font)
+	font = font or FONT13
+	local padX = font == FONT13 and 8 or 10
+	local h = font == FONT13 and 20 or 22
+	local w = getTextWidth(font, text) + padX * 2
+	UI.roundRect(x, y, x + w, y + h, floor(h / 2), bg or COLOR_SURFACE2)
+	print(font, x + padX, y + (font == FONT13 and 2 or 1), text, fg or COLOR_FONT)
+	return w
+end
+
+---Horizontal progress bar (clamped cleanly at tiny values)
 function UI.progress(x0, y, x1, h, value, bg, fg)
+	local totalW = x1 - x0
+	if totalW <= 0 then
+		return
+	end
 	value = max(0, min(1, value or 0))
-	UI.roundRect(x0, y, x1, y + h, floor(h / 2), bg or COLOR_SURFACE2)
+	local r = floor(h / 2)
+	UI.roundRect(x0, y, x1, y + h, r, bg or COLOR_SURFACE2)
 	if value > 0 then
-		UI.roundRect(x0, y, x0 + max(h, (x1 - x0) * value), y + h, floor(h / 2), fg or COLOR_ACCENT)
+		local fillW = min(totalW, max(min(h, totalW), totalW * value))
+		UI.roundRect(x0, y, x0 + fillW, y + h, r, fg or COLOR_ACCENT)
+	end
+end
+
+---Animated indeterminate progress bar (sliding pill sweep for resolving/preparing states)
+function UI.progressIndeterminate(x0, y, x1, h, bg, fg)
+	local totalW = x1 - x0
+	if totalW <= 0 then
+		return
+	end
+	local r = floor(h / 2)
+	UI.roundRect(x0, y, x1, y + h, r, bg or COLOR_SURFACE2)
+	local segW = max(h * 3, totalW * 0.28)
+	local phase = (UI.time / 1200) % 1
+	local s = x0 - segW + (totalW + segW) * phase
+	local a, b = max(x0, s), min(x1, s + segW)
+	if b - a >= max(4, h) then
+		UI.roundRect(a, y, b, y + h, r, fg or COLOR_ACCENT)
 	end
 end
 
@@ -193,6 +227,9 @@ function UI.toggle(x, y, on)
 			fillCircle(x + 29, y + 11, 8, COLOR_ON_ACCENT)
 		end
 	else
+		if COLOR_DIVIDER then
+			UI.roundRect(x - 1, y - 1, x + 41, y + 23, 12, COLOR_DIVIDER)
+		end
 		UI.roundRect(x, y, x + 40, y + 22, 11, COLOR_SURFACE2)
 		if fillCircle then
 			fillCircle(x + 11, y + 11, 8, COLOR_SUBFONT)
@@ -307,18 +344,26 @@ end
 ---Focus ring around covers
 function UI.focusRing(x0, y0, x1, y1)
 	local pulse = 0.5 + 0.5 * sin(UI.time / 260)
-	local c = WithAlpha(COLOR_ACCENT, 170 + 85 * pulse)
+	local outer = WithAlpha(COLOR_ACCENT, 80 + 50 * pulse)
+	local inner = WithAlpha(COLOR_ACCENT, 195 + 60 * pulse)
+	Graphics.fillEmptyRect(x0 - 4, x1 + 4, y0 - 4, y1 + 4, outer)
 	for i = 1, 3 do
-		Graphics.fillEmptyRect(x0 - i, x1 + i, y0 - i, y1 + i, c)
+		Graphics.fillEmptyRect(x0 - i, x1 + i, y0 - i, y1 + i, inner)
 	end
 end
 
----Screen header (title + optional subtitle), drawn inside content area
-function UI.header(title, subtitle, x)
+---Screen header (title + optional subtitle + optional hairline divider), drawn inside content area
+function UI.header(title, subtitle, x, dividerY)
 	x = x or (Config.RAIL_WIDTH + 16)
-	print(BONT30, x, 10, title or "", COLOR_FONT)
+	local titleStr = UI.ellipsize(BONT30, title or "", 560)
+	print(BONT30, x, 10, titleStr, COLOR_FONT)
 	if subtitle and subtitle ~= "" then
-		print(FONT16, x + getTextWidth(BONT30, title or "") + 12, 22, subtitle, COLOR_SUBFONT)
+		local sx = x + getTextWidth(BONT30, titleStr) + 12
+		local maxSubW = max(60, 944 - sx - 16)
+		UI.text(FONT16, sx, 22, subtitle, COLOR_SUBFONT, maxSubW)
+	end
+	if dividerY and COLOR_DIVIDER then
+		fillRect(Config.RAIL_WIDTH, 960, dividerY, dividerY + 1, COLOR_DIVIDER)
 	end
 end
 
@@ -346,8 +391,10 @@ function TextInput(title, default, maxLen, kbType)
 	Keyboard.show(title or "", tostring(default or ""), maxLen or 128, kbType or TYPE_DEFAULT, MODE_TEXT, OPT_NO_AUTOCAP)
 	-- the system keyboard takes a moment to appear when the app is busy (a global search downloading covers...): a
 	-- title and a spinner instead of a bare screen until it covers them
-	local LO = Language[Settings.Language] and Language[Settings.Language].OTAKIO or {}
-	local hint = LO.OPENING_KEYBOARD or Language.English.OTAKIO.OPENING_KEYBOARD or ""
+	local ls = Language[Settings.Language]
+	local LO = ls and (ls.ANIKIO or ls.OTAKIO) or {}
+	local en = Language.English and (Language.English.ANIKIO or Language.English.OTAKIO) or {}
+	local hint = LO.OPENING_KEYBOARD or en.OPENING_KEYBOARD or ""
 	while Keyboard.getState() == RUNNING do
 		Graphics.initBlend()
 		Screen.clear(COLOR_BACK)

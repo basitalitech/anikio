@@ -109,8 +109,8 @@ local function backgroundCheck()
 		end
 		return
 	end
-	-- wait a bit between sources and stay out of the way of the reader and real requests
-	if Timer.getTime(probeTimer) < 1500 or AppMode == READER or ParserManager.isBusy and ParserManager.isBusy() then
+	-- wait a bit between sources and stay out of the way of the video player and real requests
+	if Timer.getTime(probeTimer) < 1500 or AppMode == PLAYER or ParserManager.isBusy and ParserManager.isBusy() then
 		return
 	end
 	Timer.reset(probeTimer)
@@ -189,8 +189,10 @@ function SourceStatus.issueText(entry)
 		return nil
 	end
 	local key = "ISSUE_" .. issue:upper()
-	local lang = Language[Settings.Language] and Language[Settings.Language].OTAKIO
-	return lang and lang[key] or (Language.English.OTAKIO or {})[key]
+	local ls = Language[Settings.Language]
+	local lang = ls and (ls.ANIKIO or ls.OTAKIO)
+	local en = Language.English and (Language.English.ANIKIO or Language.English.OTAKIO) or {}
+	return lang and lang[key] or en[key]
 end
 
 ---Small status dot (radius 6) centered at cx, cy

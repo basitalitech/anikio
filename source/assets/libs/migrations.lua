@@ -29,8 +29,8 @@ local STEPS = {
 	end}
 }
 
--- files and folders whose top-level files hold the data a migration may rewrite (chapters and images are never touched)
-local DATA_FOLDERS = {"", "cache/", "cusettings/"}
+-- files and folders whose top-level files hold the data a migration may rewrite (episodes and cache images are never touched)
+local DATA_FOLDERS = {"", "cache/"}
 
 local function log(msg)
 	if ExtLog then

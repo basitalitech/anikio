@@ -211,6 +211,9 @@ function Dialog.draw()
 	local x0, y0, x1, y1, rows, msgH = geometry()
 	local dy = (1 - fade) * 30
 	y0, y1 = y0 + dy, y1 + dy
+	if COLOR_DIVIDER then
+		UI.roundRect(x0 - 1, y0 - 1, x1 + 1, y1 + 1, 17, COLOR_DIVIDER)
+	end
 	UI.roundRect(x0, y0, x1, y1, 16, COLOR_SURFACE)
 	UI.text(BONT16, x0 + 24, y0 + 18, state.title or "", COLOR_FONT, WIDTH - 48)
 	if state.lines then
@@ -239,18 +242,22 @@ function Dialog.draw()
 				tx = tx + 34
 			end
 			local color = item.danger and COLOR_DANGER or COLOR_FONT
+			local swatchReserve = 0
 			if item.swatches then
 				-- small color chips at the right (theme picker)
+				swatchReserve = #item.swatches * 22 + 16
 				local sx = x1 - 30 - #item.swatches * 22
 				for s, c in ipairs(item.swatches) do
+					UI.roundRect(sx + (s - 1) * 22 - 1, ry + 11, sx + (s - 1) * 22 + 19, ry + 31, 6, COLOR_DIVIDER)
 					UI.roundRect(sx + (s - 1) * 22, ry + 12, sx + (s - 1) * 22 + 18, ry + 30, 5, c)
 				end
 			end
+			local maxW = math.max(80, x1 - tx - 30 - swatchReserve)
 			if item.sub then
-				UI.text(FONT16, tx, ry + 2, item.label, color, x1 - tx - 30)
-				UI.text(FONT13, tx, ry + 23, item.sub, COLOR_SUBFONT, x1 - tx - 30)
+				UI.text(FONT16, tx, ry + 2, item.label, color, maxW)
+				UI.text(FONT13, tx, ry + 23, item.sub, COLOR_SUBFONT, maxW)
 			else
-				UI.text(FONT20, tx, ry + 10, item.label, color, x1 - tx - 30)
+				UI.text(FONT20, tx, ry + 10, item.label, color, maxW)
 			end
 		end
 	end

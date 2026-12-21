@@ -22,12 +22,16 @@ local descriptionMaxHeightOffset = 0
 local fade = 0
 local oldFade = 1
 
-local crossIcon = Image:new(Graphics.loadImage("app0:assets/icons/cross.png"))
 local menuIcon = Image:new(Graphics.loadImage("app0:assets/icons/menu.png"))
 local sortIcons = {
 	["N->1"] = Image:new(Graphics.loadImage("app0:assets/icons/sort-9-1.png")),
 	["1->N"] = Image:new(Graphics.loadImage("app0:assets/icons/sort-1-9.png"))
 }
+
+local function LO()
+	local ls = Language[Settings.Language]
+	return ls.ANIKIO or ls.OTAKIO
+end
 
 local maxMangaNameTickerTimeMs = 0
 local maxMangaNameOffset = 0
@@ -194,7 +198,7 @@ local function updateChaptersList()
 			local function linkKey(l)
 				return type(l) == "table" and l.Link or l
 			end
-			if manga.NewImageLink and not CustomCovers.hasCustomCover(manga) and linkKey(manga.NewImageLink) ~= linkKey(selectedManga.ImageLink) then
+			if manga.NewImageLink and linkKey(manga.NewImageLink) ~= linkKey(selectedManga.ImageLink) then
 				local cover_path = "ux0:data/anikio/cache/" .. Cache.getKey(selectedManga) .. "/cover.image"
 				if doesFileExist(cover_path) then
 					deleteFile(cover_path)
@@ -310,7 +314,7 @@ local function addToLibrary()
 end
 
 ---@param item integer
----Download / Stop Download / Delete `chapterList[item]` Chapter
+---Download / Stop Download / Delete `chaptersList[item]` episode (with confirmation before deleting)
 local function downloadChapter(item)
 	local is_wifi_enabled = Threads.isOnline()
 	item = chaptersList[item]
@@ -319,48 +323,27 @@ local function downloadChapter(item)
 		Cache.makeHistory(selectedManga)
 		if not ChapterSaver.check(item) then
 			if ChapterSaver.is_downloading(item) then
-				ChapterSaver.stop(item)
+				Dialog.confirm(LO().DL_CANCEL_Q or "Cancel download?", item.Name or "", function()
+					ChapterSaver.stop(item)
+				end)
 			elseif is_wifi_enabled then
 				ChapterSaver.downloadChapter(item)
 			else
-				Notifications.pushUnique(Language[Settings.Language].SETTINGS.NoConnection)
+				Notifications.pushUnique(Language[Settings.Language].SETTINGS.NoConnection, nil, "warn")
 			end
 		else
-			ChapterSaver.delete(item)
+			Dialog.confirm(LO().DL_DELETE_CHAPTER or "Delete this downloaded episode?", item.Name or "", function()
+				ChapterSaver.delete(item)
+			end)
 		end
 	end
 end
 
 ---@param item integer
----Opens VideoPlayer (for anime extensions / video episodes) or Reader (legacy fallback)
+---Opens VideoPlayer via unified launcher (offline stream first, then extension/server stream resolution)
 local function readChapter(item)
-	local ep = chaptersList[item]
-	if ep then
-		Catalogs.shrink()
-		Cache.addManga(selectedManga, chaptersList)
-		Cache.makeHistory(selectedManga)
-		local parser = selectedManga and GetParserByID(selectedManga.ParserID)
-		local isAnime = (parser and parser.getEpisodeStreams ~= nil)
-			or (ep.Streams ~= nil)
-			or (type(ep.Link) == "string" and (ep.Link:lower():find("%.m3u8") or ep.Link:lower():find("%.mp4") or ep.Link:lower():find("%.mkv")))
-		if isAnime and VideoPlayer then
-			local offlineStream = EpisodeSaver and EpisodeSaver.getLocalStream(ep) or nil
-			if offlineStream then
-				VideoPlayer.load(chaptersList, item, {streams = {offlineStream}})
-			elseif ep.Streams then
-				VideoPlayer.load(chaptersList, item, {streams = ep.Streams})
-			elseif parser and parser.getEpisodeStreams then
-				local pending = {}
-				ParserManager.getEpisodeStreams(ep, pending, true)
-				VideoPlayer.load(chaptersList, item, {pendingStreams = pending})
-			else
-				VideoPlayer.load(chaptersList, item, {streams = {{url = ep.Link, server = "Direct"}}})
-			end
-			AppMode = PLAYER
-		else
-			Reader.load(chaptersList, item)
-			AppMode = READER
-		end
+	if chaptersList[item] and VideoPlayer and VideoPlayer.playEpisode then
+		VideoPlayer.playEpisode(chaptersList, item, selectedManga)
 		continueChapterNumber = nil
 	end
 end
@@ -506,41 +489,49 @@ function Details.draw()
 		local start = math.max(1, math.floor(slider.Y / 80) + 1)
 		local shift = (1 - M) * 544
 		local y = shift - slider.Y + start * 80 + chaptersMaxHeightOffset
-		local color, text = addMangaButtonColor, Language[Settings.Language].DETAILS.ADD_TO_LIBRARY
-
-		if Database.check(selectedManga) then
-			color = removeMangaButtonColor
-			text = Language[Settings.Language].DETAILS.REMOVE_FROM_LIBRARY
+		local inLib = Database.check(selectedManga)
+		local color = inLib and removeMangaButtonColor or addMangaButtonColor
+		local text = inLib and Language[Settings.Language].DETAILS.REMOVE_FROM_LIBRARY or Language[Settings.Language].DETAILS.ADD_TO_LIBRARY
+		local btnTextCol = inLib and WithAlpha(COLOR_WHITE, Alpha) or textColor
+		UI.roundRect(20, shift + 418, 260, shift + 472, 12, color)
+		local triW = ButtonsIcons.Triangle and Graphics.getImageWidth(ButtonsIcons.Triangle.e) or 16
+		local libLabel = UI.ellipsize(BONT16, text, 200)
+		local libTotalW = triW + 8 + Font.getTextWidth(BONT16, libLabel)
+		local libX = math.floor(140 - libTotalW / 2)
+		if ButtonsIcons.Triangle then
+			Graphics.drawImage(libX, shift + 437, ButtonsIcons.Triangle.e)
 		end
-		UI.roundRect(20, shift + 418, 260, shift + 474, 12, color)
-		Font.print(FONT20, 140 - Font.getTextWidth(FONT20, text) / 2, shift + 444 - Font.getTextHeight(FONT20, text) / 2, text, textColor)
-		if continueChapterNumber then
-			if #chaptersList > 0 then
-				UI.roundRect(20, shift + 480, 260, shift + 538, 12, continueButtonColor)
-				local continueButtonText = Language[Settings.Language].DETAILS.START
-				local chapterName
-				local dy = 0
-				if continueChapterNumber > 0 and chaptersList[continueChapterNumber] and (continueChapterNumber == 1 and Cache.getBookmark(chaptersList[continueChapterNumber]) or continueChapterNumber ~= 1) then
-					continueButtonText = Language[Settings.Language].DETAILS.CONTINUE
-					dy = -10
-					chapterName = chaptersList[continueChapterNumber].Name or ("Chapter " .. continueChapterNumber)
-				end
-				local continueButtonTextWidth = Font.getTextWidth(FONT20, continueButtonText)
-				local continueButtonTextHeight = Font.getTextHeight(FONT20, continueButtonText)
-				Font.print(FONT20, 140 - continueButtonTextWidth / 2, shift + 505 - continueButtonTextHeight / 2 + dy, continueButtonText, textColor)
-				if chapterName then
-					continueButtonTextWidth = math.min(Font.getTextWidth(FONT16, chapterName), 220)
-					local chapterNameTickerX = maxChapterNameOffset * math.min(math.max(0, Timer.getTime(chapterNameTickerTimer) - 1500), maxChapterNameTickerTimeMs) / maxChapterNameTickerTimeMs
-					Font.print(FONT16, 140 - continueButtonTextWidth / 2 - chapterNameTickerX, shift + 505 - continueButtonTextHeight / 2 + 18, chapterName, textColor)
-				end
+		Font.print(BONT16, libX + triW + 8, shift + 434, libLabel, btnTextCol)
+
+		if continueChapterNumber and #chaptersList > 0 then
+			local onAccentAlpha = WithAlpha(COLOR_ON_ACCENT, Alpha)
+			UI.roundRect(20, shift + 480, 260, shift + 536, 12, continueButtonColor)
+			local continueButtonText = Language[Settings.Language].DETAILS.START
+			local chapterName
+			local dy = 0
+			if continueChapterNumber > 0 and chaptersList[continueChapterNumber] and (continueChapterNumber == 1 and Cache.getBookmark(chaptersList[continueChapterNumber]) or continueChapterNumber ~= 1) then
+				continueButtonText = Language[Settings.Language].DETAILS.CONTINUE
+				dy = -9
+				chapterName = chaptersList[continueChapterNumber].Name or ("Episode " .. continueChapterNumber)
+			end
+			local selW = ButtonsIcons.Select and Graphics.getImageWidth(ButtonsIcons.Select.e) or 28
+			local cLabel = UI.ellipsize(BONT16, continueButtonText, 180)
+			local cTotalW = selW + 8 + Font.getTextWidth(BONT16, cLabel)
+			local cX = math.floor(140 - cTotalW / 2)
+			if ButtonsIcons.Select then
+				Graphics.drawImage(cX, shift + 501 + dy, ButtonsIcons.Select.e)
+			end
+			Font.print(BONT16, cX + selW + 8, shift + 498 + dy, cLabel, onAccentAlpha)
+			if chapterName then
+				local subEp = UI.ellipsize(FONT13, chapterName, 224)
+				Font.print(FONT13, math.floor(140 - Font.getTextWidth(FONT13, subEp) / 2), shift + 514, subEp, onAccentAlpha)
 			end
 		end
 		Graphics.fillRect(0, 20, 90, 544, backgroundColor)
-		if continueChapterNumber and #chaptersList > 0 then
-			Graphics.drawImage(0, shift + 472, ButtonsIcons.Select.e)
-		end
-		Graphics.drawImageExtended(20, shift + 420, ButtonsIcons.Triangle.e, 0, 0, 16, 16, 0, 1, 1)
 		DrawDetailsManga(MANGA_COVER_CENTER_POINT.x, MANGA_COVER_CENTER_POINT.y + 544 * (1 - M), selectedManga, 326 / MANGA_HEIGHT)
+		if COLOR_DIVIDER then
+			Graphics.fillEmptyRect(MANGA_COVER_CENTER_POINT.x - 109, MANGA_COVER_CENTER_POINT.x + 109, MANGA_COVER_CENTER_POINT.y - 163 + 544 * (1 - M), MANGA_COVER_CENTER_POINT.y + 163 + 544 * (1 - M), WithAlpha(COLOR_DIVIDER, Alpha))
+		end
 		Graphics.fillRect(260, 955, 90, 95, backgroundColor)
 		Graphics.fillRect(260, 955, 95 + chaptersMaxHeightOffset, 544, backgroundColor)
 		local listCount = #chaptersList
@@ -560,36 +551,69 @@ function Details.draw()
 		for n = start, math.min(listCount, start + 8) do
 			if y + 80 > 95 + chaptersMaxHeightOffset then
 				local i = Settings.ChapterSorting ~= "N->1" and n or listCount - n + 1
-				local bookmark = Cache.getBookmark(chaptersList[i])
-				local epProg = Cache.getEpisodeProgress and Cache.getEpisodeProgress(chaptersList[i]) or nil
-				local chapterName = UI.ellipsize(BONT16, chaptersList[i].Name or ("Episode " .. i), 540)
-				local date = chaptersList[i].Date
-				local function fmtEpTime(ms)
-					local sec = math.max(0, math.floor((ms or 0) / 1000))
-					return string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
-				end
-				if epProg and not epProg.watched and (epProg.posMs or 0) > 0 then
-					Font.print(BONT16, 290, y + 14, chapterName, textColor)
-					local progLabel = fmtEpTime(epProg.posMs) .. ((epProg.durMs or 0) > 0 and (" / " .. fmtEpTime(epProg.durMs)) or "")
-					Font.print(FONT16, 290, y + 44, progLabel .. (date and ("  ·  " .. date) or ""), accentColor)
-					if (epProg.durMs or 0) > 0 then
-						local frac = math.max(0, math.min(1, epProg.posMs / epProg.durMs))
-						Graphics.fillRect(290, 810, y + 68, y + 71, Color.new(60, 66, 86, math.floor(220 * fade)))
-						Graphics.fillRect(290, 290 + math.floor(520 * frac), y + 68, y + 71, accentColor)
+				local ep = chaptersList[i]
+				local bookmark = Cache.getBookmark(ep)
+				local epProg = Cache.getEpisodeProgress and Cache.getEpisodeProgress(ep) or nil
+				local isDownloaded = selectedManga.ParserID ~= "IMPORTED" and ChapterSaver.check(ep)
+				local dlInfo = selectedManga.ParserID ~= "IMPORTED" and not isDownloaded and ChapterSaver.is_downloading(ep) or nil
+				local chapterName = UI.ellipsize(BONT16, ep.Name or ("Episode " .. i), 540)
+				local date = ep.Date
+				local watched = bookmark == true or (epProg and epProg.watched)
+				local inProgress = epProg and not epProg.watched and (epProg.posMs or 0) > 0
+
+				if inProgress then
+					Font.print(BONT16, 290, y + 12, chapterName, textColor)
+					local progLabel = FormatDurationMs(epProg.posMs) .. ((epProg.durMs or 0) > 0 and (" / " .. FormatDurationMs(epProg.durMs)) or "")
+					local subTxt = progLabel .. (date and ("  ·  " .. date) or "")
+					Font.print(FONT16, 290, y + 38, subTxt, accentColor)
+					if isDownloaded then
+						UI.pill(290 + Font.getTextWidth(FONT16, subTxt) + 10, y + 39, "OFFLINE", WithAlpha(COLOR_SUCCESS, math.floor(45 * M)), WithAlpha(COLOR_SUCCESS, Alpha), FONT13)
 					end
-				elseif bookmark ~= nil and bookmark ~= true then
-					Font.print(BONT16, 290, y + 14, chapterName, textColor)
-					Font.print(FONT16, 290, y + 44, Language[Settings.Language].DETAILS.PAGE .. bookmark .. (date and ("  ·  " .. date) or ""), accentColor)
-				elseif bookmark == true or (epProg and epProg.watched) then
+					if not dlInfo and (epProg.durMs or 0) > 0 then
+						local frac = math.max(0, math.min(1, epProg.posMs / epProg.durMs))
+						UI.progress(290, y + 66, 830, 4, frac, WithAlpha(COLOR_SURFACE2, Alpha), accentColor)
+					end
+				elseif watched then
 					Font.print(BONT16, 290, y + 14, chapterName, secondTextColor)
-					Font.print(FONT16, 290, y + 44, Language[Settings.Language].DETAILS.DONE .. (date and ("  ·  " .. date) or ""), secondTextColor)
+					local subTxt = Language[Settings.Language].DETAILS.DONE .. (date and ("  ·  " .. date) or "")
+					Font.print(FONT16, 290, y + 42, subTxt, secondTextColor)
+					if isDownloaded then
+						UI.pill(290 + Font.getTextWidth(FONT16, subTxt) + 10, y + 43, "OFFLINE", WithAlpha(COLOR_SUCCESS, math.floor(45 * M)), WithAlpha(COLOR_SUCCESS, Alpha), FONT13)
+					end
 				else
-					Graphics.fillRect(276, 282, y + 24, y + 30, accentColor)
-					if date then
+					UI.roundRect(276, y + 23, 282, y + 29, 3, accentColor)
+					if date or isDownloaded or dlInfo then
 						Font.print(BONT16, 290, y + 14, chapterName, textColor)
-						Font.print(FONT16, 290, y + 44, date, secondTextColor)
+						local sx = 290
+						if date then
+							Font.print(FONT16, sx, y + 42, date, secondTextColor)
+							sx = sx + Font.getTextWidth(FONT16, date) + 10
+						end
+						if isDownloaded then
+							UI.pill(sx, y + 43, "OFFLINE", WithAlpha(COLOR_SUCCESS, math.floor(45 * M)), WithAlpha(COLOR_SUCCESS, Alpha), FONT13)
+						elseif dlInfo then
+							local stLabel = dlInfo.stage == "queued" and (LO().QUEUED or "queued") or (dlInfo.stage == "resolving" and (LO().PREPARING or "preparing…") or nil)
+							if stLabel then
+								Font.print(FONT13, sx, y + 45, stLabel, accentColor)
+							end
+						end
 					else
 						Font.print(BONT16, 290, y + 28, chapterName, textColor)
+					end
+				end
+
+				-- Inline episode download progress bar
+				if dlInfo then
+					local frac = dlInfo.progress or 0
+					if frac == 0 and dlInfo.page_count and dlInfo.page_count > 0 then
+						frac = (dlInfo.page or 0) / dlInfo.page_count
+					end
+					if dlInfo.stage == "resolving" then
+						UI.progressIndeterminate(290, y + 66, 830, 5, WithAlpha(COLOR_SURFACE2, Alpha), accentColor)
+					elseif dlInfo.stage == "queued" then
+						UI.progress(290, y + 66, 830, 5, 0, WithAlpha(COLOR_SURFACE2, Alpha), accentColor)
+					else
+						UI.progress(290, y + 66, 830, 5, frac, WithAlpha(COLOR_SURFACE2, Alpha), accentColor)
 					end
 				end
 			end
@@ -604,27 +628,33 @@ function Details.draw()
 				local i = Settings.ChapterSorting ~= "N->1" and n or listCount - n + 1
 				if selectedManga.ParserID ~= "IMPORTED" then
 					if ChapterSaver.check(chaptersList[i]) then
-						Graphics.drawImage(920 - 14 - 18, y + 40 - 12, crossIcon.e, WithAlpha(COLOR_SUCCESS, Alpha))
+						if CheckIcon and CheckIcon.e then
+							Graphics.drawImage(920 - 14 - 18, y + 40 - 12, CheckIcon.e, WithAlpha(COLOR_SUCCESS, Alpha))
+						end
 					else
-						local chapterDownloadInfo = ChapterSaver.is_downloading(chaptersList[i])
-						if chapterDownloadInfo then
-							local downloadProgressPercentageText = "0%"
-							if chapterDownloadInfo.page_count and chapterDownloadInfo.page_count > 0 then
-								downloadProgressPercentageText = math.ceil(100 * chapterDownloadInfo.page / chapterDownloadInfo.page_count) .. "%"
+						local dl = ChapterSaver.is_downloading(chaptersList[i])
+						if dl then
+							if dl.stage == "resolving" then
+								UI.spinner(920 - 20, y + 40, 8, accentColor)
+							else
+								local pct = math.floor(100 * (dl.progress or (dl.page_count and dl.page_count > 0 and (dl.page / dl.page_count) or 0)) + 0.5)
+								local txt = pct .. "%"
+								local tw = Font.getTextWidth(BONT16, txt)
+								Font.print(BONT16, 920 - tw / 2 - 18, y + 29, txt, accentColor)
 							end
-							local width = Font.getTextWidth(FONT20, downloadProgressPercentageText)
-							Font.print(FONT20, 920 - width / 2 - 18, y + 26, downloadProgressPercentageText, accentColor)
 						else
-							Graphics.drawImage(920 - 14 - 18, y + 40 - 12, DownloadIcon.e, textColor)
+							Graphics.drawImage(920 - 14 - 18, y + 40 - 12, DownloadIcon.e, secondTextColor)
 						end
 					end
 				end
 			end
 			y = y + 80
 		end
-		if status == "START" and #chaptersList == 0 and not ParserManager.check(chaptersList) and not is_notification_showed then
-			is_notification_showed = true
-			Notifications.push(Language[Settings.Language].WARNINGS.NO_CHAPTERS)
+		if status == "START" and #chaptersList == 0 and not ParserManager.check(chaptersList) then
+			UI.emptyState(610, 300, Language[Settings.Language].WARNINGS.NO_CHAPTERS, nil, "(￣ω￣)")
+			if not is_notification_showed then
+				is_notification_showed = true
+			end
 		end
 		local item = detailsSelector.getSelected()
 		if item ~= 0 then
@@ -678,7 +708,7 @@ function Details.draw()
 		local parser = GetAnyParserByID(selectedManga.ParserID)
 		local subtitle = parser and parser.Name or ""
 		if #chaptersList > 0 then
-			subtitle = subtitle .. (subtitle ~= "" and "  ·  " or "") .. string.format(Language[Settings.Language].OTAKIO.N_CHAPTERS or "%d", #chaptersList)
+			subtitle = subtitle .. (subtitle ~= "" and "  ·  " or "") .. string.format(LO().N_CHAPTERS or "%d", #chaptersList)
 		end
 		local trackSummary = Trackers and Trackers.getSummary and Trackers.getSummary(selectedManga)
 		if trackSummary then
@@ -696,10 +726,12 @@ function Details.draw()
 			Graphics.drawImage(960 - 32 - 24, 33, menuIcon.e, textColor)
 			Graphics.drawImage(960 - 32 - 24 - 12, 5 - (1 - M) * 32, ButtonsIcons.Start.e)
 		end
-		Graphics.fillRect(955, 960, 90, 544, backgroundColor)
+		if COLOR_DIVIDER then
+			Graphics.fillRect(0, 960, 89, 90, WithAlpha(COLOR_DIVIDER, Alpha))
+		end
+		Graphics.fillRect(954, 960, 90, 544, backgroundColor)
 		if status == "START" and #chaptersList > 5 then
-			local h = #chaptersList * 80 / 454
-			Graphics.fillRect(955, 960, 90 + (slider.Y + 20) / h, 90 + (slider.Y + 464) / h, secondTextColor)
+			UI.scrollbar(954, 94 + chaptersMaxHeightOffset, 538, slider.Y + 15, #chaptersList * 80, 544 - (94 + chaptersMaxHeightOffset))
 		end
 	end
 end
@@ -834,9 +866,8 @@ function Details.actionsMenu()
 					deleteFile(path)
 				end
 			end
-			CustomCovers.setMangaCover(selectedManga, nil)
 			selectedManga.ImageDownload = nil
-			Notifications.push(Language[Settings.Language].NOTIFICATIONS.COVER_SET_COMPLETED)
+			Notifications.push(Language[Settings.Language].NOTIFICATIONS.COVER_SET_COMPLETED, nil, "success")
 		end
 		if v == "allread" or v == "allunread" or v == "prevread" then
 			Details.refreshProgress()

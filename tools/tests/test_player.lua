@@ -209,4 +209,104 @@ VideoPlayer.load({ { Name = "Local Ep", WatchedMs = 0, DurationMs = mockDur } },
 eq(openCalls, beforeUma0, "does not invoke native Player.open on unmounted uma0: file")
 VideoPlayer.close()
 
+-- Phase 7 UI/UX polish tests
+-- 1. Cumulative seek feedback pill (+10s + +10s => +20s)
+local seekCalls = 0
+local origSeek = Player.seek
+Player.seek = function(ms)
+	seekCalls = seekCalls + 1
+	return origSeek(ms)
+end
+eps[1].WatchedMs = 0
+eps[1].Watched = false
+VideoPlayer.load(eps, 1, {
+	streams = { { url = "https://cdn.example/ep1_720.m3u8", quality = "720p", server = "S1", durationMs = mockDur, subtitles = {
+		{ label = "English", lang = "en", text = "WEBVTT\n\n00:00:00.000 --> 00:05:00.000\nThis is a deliberately very long subtitle sentence that should wrap cleanly onto multiple lines inside the Vita 960px screen width without ever clipping off the edges.\n" }
+	}}}
+})
+for _, t in ipairs(timers) do t.t = 0 end
+VideoPlayer.update()
+VideoPlayer.input(0, SCE_CTRL_RIGHT, {}, {})
+VideoPlayer.input(0, SCE_CTRL_RIGHT, {}, {})
+printedTexts = {}
+VideoPlayer.draw()
+hasText(printedTexts, "+20s", "cumulative seek pill shows +20s after two +10s presses")
+
+-- Verify long subtitle wrapped into multiple lines
+local subLineCount = 0
+for _, s in ipairs(printedTexts) do
+	if s:find("deliberately", 1, true) or s:find("multiple lines", 1, true) or s:find("edges", 1, true) then
+		subLineCount = subLineCount + 1
+	end
+end
+eq(subLineCount >= 2, true, "long subtitle wraps into multiple lines")
+
+-- 2. Debounced touch scrubber drag preview & single seek on release
+local seeksBeforeDrag = seekCalls
+-- OSD is visible; scrubber bar hit band is y = 446..479, x = 32..928
+VideoPlayer.input(0, 0, {}, { x = 480, y = 462 }) -- touch start on bar
+VideoPlayer.input(0, 0, { x = 480, y = 462 }, { x = 600, y = 462 }) -- drag move
+eq(seekCalls, seeksBeforeDrag, "scrubber drag does not spam Player.seek while dragging")
+VideoPlayer.input(0, 0, { x = 600, y = 462 }, {}) -- touch release
+eq(seekCalls, seeksBeforeDrag + 1, "scrubber seeks once on touch release")
+
+-- 3. Auto-Next countdown card: Circle cancels, Cross plays next immediately
+Settings.AutoPlayNext = true
+mockState = "ended"
+VideoPlayer.update()
+printedTexts = {}
+VideoPlayer.draw()
+hasText(printedTexts, "Up Next", "Auto-Next card renders when episode ends")
+VideoPlayer.input(0, SCE_CTRL_CIRCLE, {}, {}) -- cancel countdown
+eq(AppMode, PLAYER, "Circle cancels Auto-Next without exiting player")
+-- Reload ep 1 cleanly to verify Cross on Auto-Next plays ep 2 immediately
+VideoPlayer.load(eps, 1, {
+	streams = { { url = "https://cdn.example/ep1_720.m3u8", quality = "720p", server = "S1", durationMs = mockDur } }
+})
+mockState = "ended"
+VideoPlayer.update()
+VideoPlayer.input(0, SCE_CTRL_CROSS, {}, {})
+eq(AppMode, PLAYER, "Cross on Auto-Next stays in PLAYER to load next episode")
+
+-- 4. PlayerSheet persisted settings & in-drawer Episodes jump
+local savedCount = 0
+Settings.save = function() savedCount = savedCount + 1 end
+Settings.PlayerAspect = "Fit"
+Settings.SubSize = "Medium"
+Settings.SubStyle = "Box"
+Settings.ShowPlayerStats = false
+VideoPlayer.load(eps, 1, {
+	streams = { { url = "https://cdn.example/ep1_720.m3u8", quality = "720p", server = "S1", durationMs = mockDur } }
+})
+VideoPlayer.input(0, SCE_CTRL_TRIANGLE, {}, {})
+eq(PlayerSheet.isOpen(), true, "PlayerSheet opens via Triangle")
+-- Navigate to Aspect Ratio (row 6: Server, Subtitles, SubSize, SubStyle, SubSync, Aspect)
+for _ = 1, 5 do VideoPlayer.input(0, SCE_CTRL_DOWN, {}, {}) end
+VideoPlayer.input(0, SCE_CTRL_RIGHT, {}, {})
+eq(Settings.PlayerAspect, "Fill", "PlayerSheet cycles Aspect Ratio and updates Settings.PlayerAspect")
+eq(savedCount >= 1, true, "PlayerSheet persists setting change via Settings.save")
+-- Navigate down to Stats Overlay (row 8: Dimmer=7, Stats=8) and toggle with Cross
+VideoPlayer.input(0, SCE_CTRL_DOWN, {}, {})
+VideoPlayer.input(0, SCE_CTRL_DOWN, {}, {})
+VideoPlayer.input(0, SCE_CTRL_CROSS, {}, {})
+eq(Settings.ShowPlayerStats, true, "PlayerSheet toggles ShowPlayerStats")
+VideoPlayer.input(0, SCE_CTRL_CIRCLE, {}, {})
+VideoPlayer.close()
+
+-- 5. Unified VideoPlayer.playEpisode helper (offline + online fallback)
+ChapterSaver = {
+	check = function(ep) return ep.Offline == true end,
+	getKey = function(ep) return "OFF_KEY" end
+}
+EpisodeSaver = {
+	getLocalStream = function(ep)
+		return { url = "ux0:data/anikio/chapters/OFF_KEY/playlist.m3u8", offline = true, quality = "720p", server = "Offline" }
+	end
+}
+local offlineEps = { { Name = "Ep Offline", Offline = true, DurationMs = mockDur } }
+VideoPlayer.playEpisode(offlineEps, 1, { Name = "Test Anime" })
+eq(AppMode, PLAYER, "playEpisode enters PLAYER for offline episode")
+eq(openedUrl, "ux0:data/anikio/chapters/OFF_KEY/playlist.m3u8", "playEpisode opens local offline stream")
+VideoPlayer.close()
+
 print("test_player.lua: ALL PASSED")

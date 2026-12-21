@@ -1,8 +1,9 @@
----Anikio Offline Episode Downloader (Phase 5).
+---Anikio Offline Episode Downloader.
 ---Downloads anime episodes for offline Vita playback (ux0: or uma0:):
 ---  * Direct .mp4/.mkv with HTTP Range resume
 ---  * HLS .m3u8 segment downloading + local playable playlist.m3u8 bundling (with per-segment resume)
 ---  * Sidecar .vtt/.srt subtitle downloading
+---  * Live download telemetry (stage, format, quality, progress, segments, bytes, speed, ETA, sizeBytes)
 EpisodeSaver = {}
 
 local doesFileExist = System and System.doesFileExist or function() return false end
@@ -79,7 +80,7 @@ local function toHeaderSlots(headers, task)
 	return task
 end
 
----Returns true when `ep` is an anime/video episode rather than a manga chapter.
+---Returns true when `ep` is an anime/video episode rather than a plain web link.
 function EpisodeSaver.isAnimeEpisode(ep)
 	if type(ep) ~= "table" then
 		return false
@@ -125,6 +126,7 @@ function EpisodeSaver.buildLocalM3u8(media, localSegNames, initMapFile)
 end
 
 ---Downloads `url` to `destPath` inside a coroutine with optional HTTP Range resume.
+---`onProgress(prog, gotBytes, totalBytes, baseOffset)` is called while transferring.
 function EpisodeSaver.downloadFile(url, destPath, headers, onProgress)
 	local partPath = destPath .. ".part"
 	local existing = fileSize(partPath)
@@ -152,8 +154,12 @@ function EpisodeSaver.downloadFile(url, destPath, headers, onProgress)
 	Threads.insertTask(result, task)
 	while Threads.check(result) do
 		local prog = Threads.getProgress and Threads.getProgress(result) or 0
+		local got, total = 0, 0
+		if Threads.getBytes then
+			got, total = Threads.getBytes(result)
+		end
 		if onProgress then
-			onProgress(prog)
+			onProgress(prog, got or 0, total or 0, useRange and existing or 0)
 		end
 		coroutine.yield("update_count+false", prog, 1)
 	end
@@ -196,8 +202,9 @@ end
 
 local function downloadSubtitles(subTracks, dirPath)
 	local saved = {}
+	local totalSubBytes = 0
 	if type(subTracks) ~= "table" then
-		return saved
+		return saved, 0
 	end
 	for i, tr in ipairs(subTracks) do
 		if type(tr) == "table" then
@@ -211,12 +218,14 @@ local function downloadSubtitles(subTracks, dirPath)
 			if type(tr.text) == "string" and tr.text ~= "" then
 				if FS and FS.write then
 					FS.write(fullPath, tr.text)
+					totalSubBytes = totalSubBytes + #tr.text
 					ok = true
 				end
 			elseif type(tr.url) == "string" and tr.url ~= "" and Http and Http.get then
 				local okBody, body = pcall(Http.get, tr.url, tr.headers)
 				if okBody and type(body) == "string" and body ~= "" and FS and FS.write then
 					FS.write(fullPath, body)
+					totalSubBytes = totalSubBytes + #body
 					ok = true
 				end
 			end
@@ -230,7 +239,7 @@ local function downloadSubtitles(subTracks, dirPath)
 			end
 		end
 	end
-	return saved
+	return saved, totalSubBytes
 end
 
 local function isDriveMounted(path)
@@ -241,15 +250,69 @@ local function isDriveMounted(path)
 	return doesDirExist(drive) or doesDirExist(drive .. "data/anikio")
 end
 
+---Creates a lightweight EMA transfer speed & ETA tracker for a download task.
+local function newSpeedTracker()
+	local clock = Timer and Timer.new and Timer.new() or nil
+	local lastAt = 0
+	local lastBytes = 0
+	local speedBps = 0
+	return {
+		update = function(self, taskRef, bytesDone, bytesTotal, frac)
+			if not taskRef then
+				return
+			end
+			taskRef.bytesDone = bytesDone or 0
+			taskRef.bytesTotal = bytesTotal or 0
+			if frac then
+				taskRef.progress = math.max(0, math.min(1, frac))
+			end
+			if clock then
+				local t = Timer.getTime(clock)
+				if t - lastAt >= 500 then
+					local dt = t - lastAt
+					local delta = math.max(0, (bytesDone or 0) - lastBytes)
+					local inst = delta * 1000 / dt
+					speedBps = speedBps > 0 and (speedBps * 0.7 + inst * 0.3) or inst
+					lastAt = t
+					lastBytes = bytesDone or 0
+					taskRef.speedBps = math.floor(speedBps)
+					if speedBps > 64 then
+						if bytesTotal and bytesTotal > bytesDone then
+							taskRef.etaSec = math.ceil((bytesTotal - bytesDone) / speedBps)
+						elseif frac and frac > 0.02 and frac < 1 and bytesDone > 0 then
+							local estTotal = bytesDone / frac
+							taskRef.etaSec = math.ceil(math.max(0, estTotal - bytesDone) / speedBps)
+						else
+							taskRef.etaSec = nil
+						end
+					end
+				end
+			end
+		end,
+		destroy = function()
+			if clock and Timer and Timer.destroy then
+				Timer.destroy(clock)
+			end
+		end
+	}
+end
+
 ---Downloads an anime episode (HLS segments or direct MP4 + sidecar subtitles) into `dirPath`.
 ---Must be called inside a ChapterSaver download coroutine.
+---Optional `taskRef` receives live telemetry (`stage`, `kind`, `quality`, `progress`, `segDone`, `segTotal`, `bytesDone`, `bytesTotal`, `speedBps`, `etaSec`, `sizeBytes`).
 ---Returns `true, meta` on success or `false, errMsg` on failure.
-function EpisodeSaver.downloadEpisode(episode, dirPath)
+function EpisodeSaver.downloadEpisode(episode, dirPath, taskRef)
 	if not isDriveMounted(dirPath) then
 		return false, "Storage drive is not mounted"
 	end
 	if not doesDirExist(dirPath) then
 		createDirectory(dirPath)
+	end
+	if taskRef then
+		taskRef.stage = "resolving"
+		taskRef.progress = 0
+		taskRef.speedBps = 0
+		taskRef.etaSec = nil
 	end
 
 	-- 1. Resolve playable streams
@@ -281,34 +344,49 @@ function EpisodeSaver.downloadEpisode(episode, dirPath)
 		quality = chosen.quality or "Offline",
 		server = chosen.server or "Downloaded",
 		durationMs = chosen.durationMs or 0,
+		sizeBytes = 0,
 		subtitles = {}
 	}
+	local tracker = newSpeedTracker()
+	local totalBytesOnDisk = 0
 
 	if isHls then
+		if taskRef then
+			taskRef.kind = "hls"
+			taskRef.quality = meta.quality
+		end
 		if not (Http and Http.get and HLS and HLS.parseMedia) then
+			tracker.destroy()
 			return false, "HLS downloader helpers unavailable"
 		end
 		local mediaUrl = chosen.url
 		local okBody, body = pcall(Http.get, mediaUrl, chosen.headers)
 		if not okBody or type(body) ~= "string" or body == "" then
+			tracker.destroy()
 			return false, "Failed to fetch HLS playlist"
 		end
 		if HLS.isMaster and HLS.isMaster(body) then
 			local master = HLS.parseMaster(body, mediaUrl)
 			local best = HLS.pickBestVariant(master.variants, maxH)
 			if not best or not best.url then
+				tracker.destroy()
 				return false, "No Vita-safe HLS variant found"
 			end
 			mediaUrl = best.url
 			meta.quality = best.name or meta.quality
+			if taskRef then
+				taskRef.quality = meta.quality
+			end
 			okBody, body = pcall(Http.get, mediaUrl, chosen.headers)
 			if not okBody or type(body) ~= "string" or body == "" then
+				tracker.destroy()
 				return false, "Failed to fetch HLS media playlist"
 			end
 		end
 
 		local media = HLS.parseMedia(body, mediaUrl)
 		if not media or not media.segments or #media.segments == 0 then
+			tracker.destroy()
 			return false, "HLS playlist contains 0 segments"
 		end
 		if media.durationMs and media.durationMs > 0 then
@@ -321,26 +399,40 @@ function EpisodeSaver.downloadEpisode(episode, dirPath)
 			local initPath = dirPath .. "/" .. initFile
 			if fileSize(initPath) <= 0 then
 				if not EpisodeSaver.downloadFile(media.initMap, initPath, chosen.headers) then
+					tracker.destroy()
 					return false, "Failed to download HLS init segment"
 				end
 			end
+			totalBytesOnDisk = totalBytesOnDisk + fileSize(initPath)
 		end
 
 		local totalSegs = #media.segments
+		if taskRef then
+			taskRef.stage = "downloading"
+			taskRef.segDone = 0
+			taskRef.segTotal = totalSegs
+		end
 		local localSegNames = {}
 		for i, seg in ipairs(media.segments) do
 			if not isDriveMounted(dirPath) then
+				tracker.destroy()
 				return false, "Storage unmounted during download"
 			end
 			local segName = string.format("seg_%04d.ts", i)
 			local segPath = dirPath .. "/" .. segName
 			localSegNames[i] = segName
+			if taskRef then
+				taskRef.segDone = i - 1
+				taskRef.progress = (i - 1) / totalSegs
+			end
 			coroutine.yield("update_count", i - 1, totalSegs)
 			if fileSize(segPath) <= 0 then
 				local okSeg = false
 				for attempt = 1, 3 do
-					if EpisodeSaver.downloadFile(seg.url, segPath, chosen.headers, function(p)
-						coroutine.yield("update_count+false", (i - 1) + p, totalSegs)
+					if EpisodeSaver.downloadFile(seg.url, segPath, chosen.headers, function(p, got)
+						local frac = ((i - 1) + (p or 0)) / totalSegs
+						tracker:update(taskRef, totalBytesOnDisk + (got or 0), 0, frac)
+						coroutine.yield("update_count+false", (i - 1) + (p or 0), totalSegs)
 					end) then
 						okSeg = true
 						break
@@ -348,14 +440,21 @@ function EpisodeSaver.downloadEpisode(episode, dirPath)
 					coroutine.yield(true)
 				end
 				if not okSeg then
+					tracker.destroy()
 					return false, "Failed downloading HLS segment " .. i .. "/" .. totalSegs
 				end
 			end
+			totalBytesOnDisk = totalBytesOnDisk + fileSize(segPath)
+			if taskRef then
+				taskRef.segDone = i
+			end
+			tracker:update(taskRef, totalBytesOnDisk, 0, i / totalSegs)
 		end
 
 		local m3u8Content = EpisodeSaver.buildLocalM3u8(media, localSegNames, initFile)
 		if FS and FS.write then
 			FS.write(dirPath .. "/playlist.m3u8", m3u8Content)
+			totalBytesOnDisk = totalBytesOnDisk + #m3u8Content
 		end
 		meta.videoFile = "playlist.m3u8"
 		meta.format = "hls"
@@ -364,12 +463,21 @@ function EpisodeSaver.downloadEpisode(episode, dirPath)
 		if ext ~= "mp4" and ext ~= "mkv" and ext ~= "m4v" and ext ~= "ts" and ext ~= "webm" then
 			ext = "mp4"
 		end
+		if taskRef then
+			taskRef.kind = ext
+			taskRef.quality = meta.quality
+			taskRef.stage = "downloading"
+		end
 		local fname = "video." .. ext
 		local destPath = dirPath .. "/" .. fname
 		local okFile = false
 		for attempt = 1, 3 do
-			if EpisodeSaver.downloadFile(chosen.url, destPath, chosen.headers, function(p)
-				coroutine.yield("update_count+false", math.floor(p * 100), 100)
+			if EpisodeSaver.downloadFile(chosen.url, destPath, chosen.headers, function(p, got, tot, baseOff)
+				local doneB = (baseOff or 0) + (got or 0)
+				local totalB = (tot and tot > 0) and ((baseOff or 0) + tot) or 0
+				local frac = (totalB > 0) and (doneB / totalB) or (p or 0)
+				tracker:update(taskRef, doneB, totalB, frac)
+				coroutine.yield("update_count+false", math.floor(frac * 100), 100)
 			end) then
 				okFile = true
 				break
@@ -377,13 +485,26 @@ function EpisodeSaver.downloadEpisode(episode, dirPath)
 			coroutine.yield(true)
 		end
 		if not okFile then
+			tracker.destroy()
 			return false, "Failed to download video file"
 		end
+		totalBytesOnDisk = fileSize(destPath)
 		meta.videoFile = fname
 		meta.format = ext
 	end
 
-	meta.subtitles = downloadSubtitles(chosen.subtitles, dirPath)
+	if taskRef then
+		taskRef.stage = "subtitles"
+		taskRef.progress = 0.99
+	end
+	local savedSubs, subBytes = downloadSubtitles(chosen.subtitles, dirPath)
+	meta.subtitles = savedSubs
+	meta.sizeBytes = totalBytesOnDisk + (subBytes or 0)
+	if taskRef then
+		taskRef.sizeBytes = meta.sizeBytes
+		taskRef.progress = 1
+	end
+	tracker.destroy()
 	if FS and FS.saveTable then
 		FS.saveTable(dirPath .. "/episode.dat", meta)
 	end

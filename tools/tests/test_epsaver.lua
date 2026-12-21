@@ -102,8 +102,9 @@ local ep = {
 	}
 }
 local dir = "ux0:data/anikio/chapters/" .. ChapterSaver.getKey(ep)
+local taskRef = {}
 local co = coroutine.create(function()
-	return EpisodeSaver.downloadEpisode(ep, dir)
+	return EpisodeSaver.downloadEpisode(ep, dir, taskRef)
 end)
 local ok, res, meta
 while coroutine.status(co) ~= "dead" do
@@ -113,6 +114,12 @@ end
 eq(res, true, "HLS episode download succeeded")
 eq(meta.format, "hls", "saved as local HLS")
 eq(meta.durationMs, 12500, "computed total duration 12.5s from #EXTINF")
+eq(taskRef.kind, "hls", "telemetry records HLS kind")
+eq(taskRef.segTotal, 2, "telemetry records total segments = 2")
+eq(taskRef.segDone, 2, "telemetry records completed segments = 2")
+eq(taskRef.progress, 1, "telemetry reaches progress = 1 on completion")
+eq((meta.sizeBytes or 0) > 0, true, "meta.sizeBytes records total downloaded bytes")
+eq(taskRef.sizeBytes, meta.sizeBytes, "taskRef.sizeBytes matches saved meta.sizeBytes")
 eq(vfs[dir .. "/seg_0001.ts"] ~= nil, true, "downloaded seg_0001.ts")
 eq(vfs[dir .. "/seg_0002.ts"] ~= nil, true, "downloaded seg_0002.ts")
 eq(vfs[dir .. "/playlist.m3u8"]:find("seg_0001.ts", 1, true) ~= nil, true, "local playlist references seg_0001.ts")

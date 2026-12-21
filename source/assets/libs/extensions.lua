@@ -1,12 +1,11 @@
----Otakio extension manager (Mihon-style).
----  * Repositories publish an index.json (see repo/ folder + tools/gen_repo.py)
+---Anikio extension manager.
+---  * Repositories publish an index.json (SHA-256 pinned)
 ---  * Extensions are Lua files installed to ux0:data/anikio/extensions/
----  * Built-in repository ships inside the VPK, so the app works offline/out of the box
----  * Classic NOBORU parsers are listed too and run unchanged
+---  * Manual extensions can also be dropped into ux0:data/anikio/extensions/manual/
 Extensions = {}
 
--- where a source stops in the PC health check (repo index "issue"), shown in words next to its status
-local ISSUES = {blocked = true, list = true, chapters = true, pages = true, images = true}
+-- where a source stops in health checks (repo index "issue"), shown in words next to its status
+local ISSUES = {blocked = true, list = true, chapters = true, episodes = true, pages = true, streams = true, images = true}
 
 local EXT_DIR = Config.DATA .. "extensions/"
 local MANUAL_SUBDIR = "manual/"
@@ -127,7 +126,7 @@ end
 function Extensions.getRepos()
 	local list = {}
 	if builtinAvailable() then
-		list[1] = {name = "Otakio", url = Config.OFFICIAL_REPO_URL, builtin = true}
+		list[1] = {name = "Anikio", url = Config.OFFICIAL_REPO_URL, builtin = true}
 	end
 	for _, r in ipairs(repos) do
 		list[#list + 1] = r
@@ -286,8 +285,8 @@ end
 local BLOCKED = {
 	FS = true, io = true, os = true, dofile = true, loadfile = true, require = true, package = true, debug = true,
 	setfenv = true, getfenv = true, rawset = true, collectgarbage = true,
-	Cache = true, Database = true, ChapterSaver = true, Backup = true, Import = true, Extensions = true,
-	CustomSettings = true, CustomCovers = true, AppUpdate = true, Updates = true, Setup = true,
+	Cache = true, Database = true, ChapterSaver = true, EpisodeSaver = true, Backup = true, Import = true,
+	Extensions = true, Servers = true, Trackers = true, AppUpdate = true, Updates = true, Setup = true,
 	RemoveDirectory = true, CopyFile = true, AppTools = true
 }
 
@@ -335,7 +334,7 @@ function RunSandboxed(path)
 	-- "-- @api N" in the header: the extension uses engine features this app may not have yet
 	local api = tonumber(data:sub(1, 2048):match("%-%-%s*@api%s+(%d+)"))
 	if api and api > Config.ENGINE_LEVEL then
-		error(string.format("needs a newer Otakio (extension API %d, this app has %d)", api, Config.ENGINE_LEVEL))
+		error(string.format("needs a newer Anikio (extension API %d, this app has %d)", api, Config.ENGINE_LEVEL))
 	end
 	local f, err = loadstring(data, "@" .. path)
 	if not f then
@@ -481,7 +480,7 @@ local function mergeIndex(index, repo, base)
 			co_yield(false) -- 50 entries per step took ~100-140 ms on the Vita (startup hitches): 20 stay near 50 ms
 		end
 		if type(e) == "table" and (tonumber(e.api) or 1) > Config.ENGINE_LEVEL then
-			newer = newer + 1 -- made for a newer Otakio: not offered here
+			newer = newer + 1 -- made for a newer Anikio: not offered here
 		elseif type(e) == "table" and e.id and e.name and (e.file or e.url) then
 			local source = e.url or (base .. e.file)
 			local entry = {
@@ -521,7 +520,7 @@ local function mergeIndex(index, repo, base)
 		end
 	end
 	if newer > 0 then
-		ExtLog(repo.name .. ": " .. newer .. " extensions need a newer Otakio")
+		ExtLog(repo.name .. ": " .. newer .. " extensions need a newer Anikio")
 		Notifications.pushUnique(string.format(L().REPO_NEEDS_UPDATE, repo.name))
 	end
 	return n
@@ -529,55 +528,6 @@ end
 
 local function validIndex(index)
 	return type(index) == "table" and type(index.extensions) == "table"
-end
-
----Mihon/Tachiyomi repositories (index.min.json) list Android APKs. Otakio can't run those,
----but every source whose site has a Lua equivalent in the catalog is compatible.
----Returns the extension list of a Mihon index in either format:
----  v1 (index.min.json): [{pkg, sources = [{baseUrl}]}]
----  v2 (index.json):     {extensionList = {extensions = [{packageName, sources = [{homeUrl}]}]}}
-local function mihonExtensions(index)
-	if type(index) ~= "table" then
-		return nil
-	end
-	if type(index[1]) == "table" and index[1].pkg ~= nil and type(index[1].sources) == "table" then
-		return index
-	end
-	local list = type(index.extensionList) == "table" and index.extensionList.extensions
-	if type(list) == "table" and type(list[1]) == "table" and type(list[1].sources) == "table" then
-		return list
-	end
-end
-
-local function isMihonIndex(index)
-	return mihonExtensions(index) ~= nil
-end
-
-local function hostOf(url)
-	return ((url or ""):lower():gsub("^%a+://", ""):gsub("^www%.", ""):match("^[^/]+") or "")
-end
-
----@return integer compatible, integer total
-local function matchMihonIndex(index, repo)
-	local byHost = {}
-	for _, e in ipairs(catalog) do
-		if e.baseUrl and e.baseUrl ~= "" and e.compat ~= "broken" then
-			byHost[hostOf(e.baseUrl)] = byHost[hostOf(e.baseUrl)] or e
-		end
-	end
-	local total, matched = 0, 0
-	for _, ext in ipairs(mihonExtensions(index) or {}) do
-		for _, src in ipairs(type(ext.sources) == "table" and ext.sources or {}) do
-			total = total + 1
-			local e = byHost[hostOf(src.baseUrl or src.homeUrl)]
-			if e then
-				matched = matched + 1
-				e.alsoIn = e.alsoIn or {}
-				e.alsoIn[repo.name] = true
-			end
-		end
-	end
-	return matched, total
 end
 
 -- the last index of each repository, kept on the card: at start-up a recent one is used instead of downloading it
@@ -628,39 +578,11 @@ local function fetchIndex(url, maxAge, offline)
 		return nil
 	end
 	local index = Json.decode(body, 1500)
-	if not validIndex(index) and not isMihonIndex(index) then
+	if not validIndex(index) then
 		ExtLog("repo " .. url .. ": not a valid index (" .. body:sub(1, 60):gsub("%c", " ") .. ")")
 		return nil
 	end
 	return index, stale
-end
-
----Reloads all repository indexes. `force` ignores the 10 minute cache.
--- NOBORU parsers whose site API is gone, replaced by an Otakio native extension
-local REPLACED_BY = {
-	["noboru.mangadex"] = "otakio.mangadex",
-	["noboru.mangadexdif"] = "otakio.mangadex",
-	["noboru.mangakakalot"] = "otakio.mangakakalot",
-	["noboru.mangasee"] = "otakio.weebcentral",
-	["noboru.myhentaigalleryen"] = "otakio.myhentaigallery",
-	["noboru.heavenmangaesp"] = "otakio.heavenmanga",
-	["noboru.inmangaspa"] = "otakio.inmanga",
-	["noboru.vercomicspornoesp"] = "otakio.vercomicsporno",
-	["kei.es.mhscans"] = "otakio.mhscans",
-	["kei.en.keroscans"] = "otakio.keroscans",
-	["kei.es.mangatv"] = "otakio.mangatv"
-}
-
-local function migrateReplaced()
-	for old, new in pairs(REPLACED_BY) do
-		if installed[old] and catalogById[new] then
-			ExtLog("replacing " .. old .. " with " .. new)
-			Extensions.uninstall(old)
-			if not installed[new] then
-				Extensions.install(catalogById[new])
-			end
-		end
-	end
 end
 
 local refreshAgain = false
@@ -716,15 +638,7 @@ function Extensions.refresh(force, maxAge)
 		for _, repo in ipairs(repos) do
 			repoStatus[repo.url] = "loading"
 			local index, stale = fetchIndex(repo.url, maxAge, not online)
-			if index and isMihonIndex(index) then
-				local matched, total = matchMihonIndex(index, repo)
-				repoStatus[repo.url] = "mihon:" .. matched .. "/" .. total
-				if type(index.name) == "string" and repo.name ~= index.name then
-					repo.name = index.name
-					saveRepos()
-				end
-				ExtLog("Mihon repo " .. repo.url .. ": " .. matched .. "/" .. total .. " sources have a Lua equivalent")
-			elseif index then
+			if index then
 				if not stale and Extensions.isOfficialRepo(repo.url) then
 					syncPatches(index.patches, (repo.url:gsub("[^/]+$", "")))
 				end
@@ -740,7 +654,6 @@ function Extensions.refresh(force, maxAge)
 			end
 			co_yield(false)
 		end
-		migrateReplaced()
 		-- sites the daily check found at a new address: requests follow them without a new extension version
 		-- (offline only the bundled copy is known: the moves kept from last time stay)
 		if SourcePrefs and SourcePrefs.setMoves and next(onlineRepos) then
@@ -1132,24 +1045,4 @@ function Extensions.updateAll()
 			Extensions.install(catalogById[id])
 		end
 	end
-end
-
----Imports parsers from a NOBORU installation (ux0:data/noboru/parsers) as local extensions
-function Extensions.importNoboruParsers()
-	local dir = "ux0:data/noboru/parsers/"
-	local count = 0
-	for _, f in ipairs(FS.list(dir)) do
-		if not f.directory and f.name:find("%.lua$") then
-			local id = "noboru.local." .. f.name:gsub("%.lua$", ""):gsub("[^%w]", ""):lower()
-			local file = id .. ".lua"
-			if FS.copy(dir .. f.name, EXT_DIR .. file) then
-				installed[id] = {id = id, name = f.name:gsub("%.lua$", ""), lang = "all", version = 0, engine = "noboru", origin = "noboru", compat = "full", repo = "Lua", file = file, date = Clock.now()}
-				loadExtensionFile(id, EXT_DIR .. file)
-				count = count + 1
-			end
-		end
-	end
-	saveInstalled()
-	touch()
-	return count
 end

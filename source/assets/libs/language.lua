@@ -34,9 +34,20 @@ local function fallback(t, ref)
 	setmetatable(t, {__index = ref})
 end
 
+if Language.English and Language.English.ANIKIO and not Language.English.OTAKIO then
+	Language.English.OTAKIO = Language.English.ANIKIO
+end
+
 for _, name in ipairs(ORDER) do
 	if name ~= "English" then
-		fallback(Language[name], Language.English)
+		local t = Language[name]
+		if t then
+			if t.OTAKIO and not t.ANIKIO then
+				t.ANIKIO = t.OTAKIO
+			end
+			fallback(t, Language.English)
+			t.OTAKIO = t.ANIKIO
+		end
 	end
 end
 

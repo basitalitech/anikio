@@ -29,14 +29,35 @@ def stroke(n=N):
 def icon_library():
     img, d = canvas()
     s = stroke()
-    # three books
-    d.rounded_rectangle([4 * S, 5 * S, 9 * S, 23 * S], radius=S, outline=W, width=s)
-    d.rounded_rectangle([11 * S, 5 * S, 16 * S, 23 * S], radius=S, outline=W, width=s)
-    # tilted book
-    pts = [(18 * S, 7 * S), (22.5 * S, 5.8 * S), (26 * S, 22 * S), (21.5 * S, 23.2 * S)]
-    d.polygon(pts, outline=W, width=s)
-    d.line([3 * S, 25 * S, 26 * S, 25 * S], fill=W, width=s)
+    # anime / video collection: stacked cinema card + play triangle
+    d.line([6 * S, 4 * S, 22 * S, 4 * S], fill=W, width=s)
+    d.rounded_rectangle([3 * S, 8 * S, 25 * S, 24 * S], radius=3 * S, outline=W, width=s)
+    d.polygon([(11.5 * S, 12 * S), (11.5 * S, 20 * S), (18.5 * S, 16 * S)], fill=W)
     save(img, "nav_library.png")
+
+
+def icon_check():
+    img, d = canvas(24)
+    s = int(2.6 * S)
+    # crisp downloaded checkmark inside subtle ring
+    d.ellipse([2 * S, 2 * S, 22 * S, 22 * S], outline=W, width=int(2.0 * S))
+    d.line([7 * S, 12.5 * S, 10.5 * S, 16 * S, 17 * S, 8.5 * S], fill=W, width=s, joint="curve")
+    save(img, "check.png", 24)
+
+
+def icon_video():
+    img, d = canvas(24)
+    s = int(2.0 * S)
+    d.rounded_rectangle([2 * S, 4 * S, 22 * S, 20 * S], radius=3 * S, outline=W, width=s)
+    d.polygon([(9.5 * S, 8.5 * S), (9.5 * S, 15.5 * S), (16 * S, 12 * S)], fill=W)
+    save(img, "video.png", 24)
+
+
+def icon_folder():
+    img, d = canvas(24)
+    s = int(2.0 * S)
+    d.polygon([(2 * S, 5 * S), (9.5 * S, 5 * S), (12 * S, 8 * S), (22 * S, 8 * S), (22 * S, 19 * S), (2 * S, 19 * S)], outline=W, width=s)
+    save(img, "folder.png", 24)
 
 
 def icon_updates():
@@ -228,7 +249,7 @@ def livearea():
     # LiveArea "a1": background 840x500 with the start gate (280x158) drawn by the system in its middle
     # (x 280-560, y 171-329), so the background keeps that band free: title on top, tagline below
     W_, H_ = 840, 500
-    la = gradient((W_, H_), (30, 16, 56), (14, 8, 28)).convert("RGBA")
+    la = gradient((W_, H_), (18, 24, 52), (10, 12, 24)).convert("RGBA")
     deco = Image.new("RGBA", la.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(deco)
     for i in range(16):
@@ -255,7 +276,8 @@ def livearea():
 
 
 def main():
-    for fn in [icon_library, icon_updates, icon_history, icon_browse, icon_extensions, icon_downloads, icon_import, icon_more]:
+    for fn in [icon_library, icon_updates, icon_history, icon_browse, icon_extensions, icon_downloads, icon_import, icon_more,
+               icon_check, icon_video, icon_folder]:
         fn()
     # splash logo keeps NOBORU's 666x172 slot so index.lua math stays valid
     logo(666, 172, os.path.join(IMAGES, "logo.png"), mark=150)
