@@ -69,6 +69,7 @@ loadlib("subtitles")
 loadlib("extractors")
 loadlib("epsaver")
 loadlib("servers")
+loadlib("trackers")
 loadlib("playersheet")
 loadlib("player")
 loadlib("remoteconfig")
@@ -93,6 +94,9 @@ System = {
 Extensions.loadInstalled()
 if Servers and Servers.load then
 	pcall(Servers.load)
+end
+if Trackers and Trackers.load then
+	pcall(Trackers.load)
 end
 
 local legacyPath = "ux0:data/anikio/parsers/"
@@ -304,6 +308,10 @@ local function preloadData()
 	AppUpdate.startup()
 	-- and the current remote settings, in the background
 	Extensions.addJob("remote config", RemoteConfig.fetch)
+	-- flush any offline-queued AniList / MAL watch-progress syncs
+	if Trackers and Trackers.flushPending then
+		pcall(Trackers.flushPending)
+	end
 	-- a copy of the library every few days, as set in Settings > Data (backups/otakio_auto_*, the last 3 kept)
 	pcall(Backup.periodic)
 	Migrations.notify()

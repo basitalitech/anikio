@@ -1,13 +1,13 @@
 -- Anikio Updater (title ANIK00002): installs an Anikio update while Anikio itself is closed.
--- The Vita's installer can't replace an app that is running, so Otakio prepares the package, installs this small
+-- The Vita's installer can't replace an app that is running, so Anikio prepares the package, installs this small
 -- helper (same engine, this script), opens it and quits. The helper installs the package, checks the installed
--- version, writes the result for Otakio and reopens it. Otakio then removes the helper.
+-- version, writes the result for Anikio and reopens it. Anikio then removes the helper.
 --
--- Job file (written by Otakio, source/assets/libs/appupdate.lua):
+-- Job file (written by Anikio, source/assets/libs/appupdate.lua):
 --   line 1: package folder (extracted VPK)   line 2: expected APP_VER   line 3: VPK file (kept for VitaShell on failure)
---   line 4: VPK file name for ux0:data/anikio/vpk/   line 5: version name shown on screen (e.g. 1.1.1)
+--   line 4: VPK file name for ux0:data/anikio/vpk/   line 5: version name shown on screen (e.g. 1.0.0)
 
-local OTAKIO = "ANIK00001"
+local ANIKIO = "ANIK00001"
 local DIR = "ux0:data/anikio/update/"
 local JOB = DIR .. "job.txt"
 local RESULT = "ux0:data/anikio/update_result.txt"
@@ -108,7 +108,7 @@ local function removeTree(path)
 end
 
 local function installedVersion()
-	local sfo = "ux0:app/" .. OTAKIO .. "/sce_sys/param.sfo"
+	local sfo = "ux0:app/" .. ANIKIO .. "/sce_sys/param.sfo"
 	if not System.doesFileExist(sfo) then
 		return nil
 	end
@@ -119,13 +119,13 @@ end
 local function finish(result)
 	writeFile(RESULT, result)
 	System.wait(500000)
-	System.launchApp(OTAKIO)
+	System.launchApp(ANIKIO)
 	System.exit()
 end
 
 local job = readFile(JOB)
 if not job then
-	show("Otakio Updater", "Nothing to install.", "Opening Otakio...")
+	show("Anikio Updater", "Nothing to install.", "Opening Anikio...")
 	finish("none")
 end
 local lines = {}
@@ -136,8 +136,8 @@ local pkg, expected, vpk, vpkName = lines[1], lines[2], lines[3], lines[4]
 local shown = lines[5] or expected or ""
 
 local clock = Timer.new()
-show("Installing Otakio " .. shown, "Step 1 of 2: installing. This takes about a minute.", "Please don't turn off the system. Otakio reopens when it's done.", 0.05)
--- give Otakio a moment to close completely
+show("Installing Anikio " .. shown, "Step 1 of 2: installing. This takes about a minute.", "Please don't turn off the system. Anikio reopens when it's done.", 0.05)
+-- give Anikio a moment to close completely
 System.wait(1000000)
 
 local installed = false
@@ -145,7 +145,7 @@ for attempt = 1, 3 do
 	if pkg and System.doesDirExist(pkg) then
 		pcall(System.installApp, pkg)
 	end
-	show("Installing Otakio " .. shown, "Step 2 of 2: checking the installed version...", "Please don't turn off the system.", 0.85)
+	show("Installing Anikio " .. shown, "Step 2 of 2: checking the installed version...", "Please don't turn off the system.", 0.85)
 	-- the installer may still be finishing: watch the installed version for a few seconds
 	for _ = 1, 20 do
 		if installedVersion() == expected then
@@ -157,13 +157,13 @@ for attempt = 1, 3 do
 	if installed then
 		break
 	end
-	show("Installing Otakio " .. shown, "Retrying (" .. attempt .. "/3)...", "Please don't turn off the system.", 0.05)
+	show("Installing Anikio " .. shown, "Retrying (" .. attempt .. "/3)...", "Please don't turn off the system.", 0.05)
 	System.wait(2000000)
 end
 
 if installed then
 	removeTree(DIR)
-	show("Otakio updated", "Version " .. shown .. " installed.", "Opening Otakio...", 1)
+	show("Anikio updated", "Version " .. shown .. " installed.", "Opening Anikio...", 1)
 	finish("ok " .. expected .. " " .. math.floor(Timer.getTime(clock)) .. "ms")
 else
 	-- leave the VPK where VitaShell finds it
@@ -178,7 +178,7 @@ else
 		System.rename(vpk, dest)
 	end
 	removeTree(DIR)
-	show("Update not installed", "The VPK is in ux0:data/anikio/vpk/ - install it with VitaShell.", "Opening Otakio...")
+	show("Update not installed", "The VPK is in ux0:data/anikio/vpk/ - install it with VitaShell.", "Opening Anikio...")
 	System.wait(3000000)
 	finish("failed")
 end

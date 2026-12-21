@@ -119,8 +119,8 @@ end
 
 ---Sites that reject browser-impersonating clients (some return an HTML block page for "Chrome" user agents) get an
 ---honest app identification instead.
-local APP_USERAGENT = "Otakio/" .. tostring(Config.VERSION_NAME or Config.VERSION)
-local APP_UA_HOSTS = {"mangadex%.org", "mangadex%.network", "desu%.uno", "desu%.me"}
+local APP_USERAGENT = "Anikio/" .. tostring(Config.VERSION_NAME or Config.VERSION)
+local APP_UA_HOSTS = {"api%.github%.com", "graphql%.anilist%.co", "api%.myanimelist%.net", "mangadex%.org", "mangadex%.network", "desu%.uno", "desu%.me"}
 local function userAgentFor(link)
 	if type(link) == "string" then
 		for _, pattern in ipairs(APP_UA_HOSTS) do

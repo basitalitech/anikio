@@ -44,7 +44,7 @@ Language.English = {
 	SETTINGS = {
 		SourceLanguages = "Active languages",
 		MainSettingsMenu = "More", Language = "Language", ChangeUI = "Theme", Library = "Library", Catalogs = "Browse",
-		ExtensionsSettings = "Extensions", MediaServers = "Media Servers", Reader = "Player", Network = "Network", Data = "Data", Other = "Other",
+		ExtensionsSettings = "Extensions", MediaServers = "Media Servers", Trackers = "Trackers", Reader = "Player", Network = "Network", Data = "Data", Other = "Other",
 		Controls = "Controls", About = "About",
 		LibrarySorting = "Library sorting", LibraryFilter = "Library filter", EditCategories = "Categories",
 		RefreshLibAtStart = "Refresh library at startup", AutoDownloadNew = "Download new episodes automatically",
@@ -70,7 +70,7 @@ Language.English = {
 	},
 	SETTINGS_DESCRIPTION = {
 		Library = "Sorting, filters, categories, updates", Catalogs = "Language, adult content",
-		ExtensionsSettings = "Repositories, automatic updates", MediaServers = "Jellyfin, Emby, and local HTTP / WebDAV servers", Reader = "Quality, skip intro, seek step, auto-next",
+		ExtensionsSettings = "Repositories, automatic updates", MediaServers = "Jellyfin, Emby, and local HTTP / WebDAV servers", Trackers = "AniList & MyAnimeList watch-progress sync", Reader = "Quality, skip intro, seek step, auto-next",
 		Network = "Timeout, image conversion, proxy", Data = "Backup, cache, storage", Other = "Fonts, notifications, details",
 		Controls = "Buttons and analog sticks", About = "Version and credits",
 		MaxVideoHeight = "Caps HLS/direct streams to stay smooth on PS Vita (<=720p)",
@@ -143,7 +143,7 @@ Language.English = {
 		SEARCH_EXTENSIONS = "Search extensions", ALL_LANGUAGES = "All languages", TAB = "Tab", REPOSITORIES = "Repositories",
 		REFRESH_REPOS = "Refresh repositories", UPDATE_ALL = "Update all", ADD_REPO = "Add repository", REPO_URL = "GitHub user/repo or index.json URL",
 		REPO_EXISTS = "Repository already added", REMOVE_REPO_Q = "Remove %s?", REPO_BUILTIN = "Built-in · online", REPO_OFFLINE = "Built-in · offline copy",
-		REPO_MIHON = "Mihon repo · %d of %d sources work in Otakio", REPO_NEEDS_UPDATE = "%s needs a newer Otakio", N_REPOS = "%d repositories", N_REPO = "%d repository",
+		REPO_MIHON = "Extension repo · %d of %d sources work in Anikio", REPO_NEEDS_UPDATE = "%s needs a newer Anikio", N_REPOS = "%d repositories", N_REPO = "%d repository",
 		LANG_EN = "English", LANG_PT = "Portuguese", LANG_ES = "Spanish", LANG_FR = "French", LANG_DE = "German", LANG_IT = "Italian",
 		LANG_RU = "Russian", LANG_JA = "Japanese", LANG_ZH = "Chinese",
 		LANG_KO = "Korean", LANG_ID = "Indonesian", LANG_VI = "Vietnamese", LANG_TH = "Thai", LANG_TR = "Turkish", LANG_PL = "Polish",
@@ -156,7 +156,7 @@ Language.English = {
 		-- settings / data
 		AUTO_BACKUP_MODES = {Off = "Off", D1 = "Every day", D3 = "Every 3 days", D7 = "Every 7 days"}, PROXY_MODES = {Auto = "Only when needed", Off = "Off"}, PROXY_ADDRESS = "Address (IP:port)",
 		BACKUP_CREATED = "Backup saved:\n%s", BACKUP_FAILED = "Couldn't create backup", BACKUP_INVALID = "Invalid backup file",
-		BACKUP_RESTORED = "Backup restored (%d new manga)", NO_BACKUPS = "No backups in ux0:data/anikio/backups",
+		BACKUP_RESTORED = "Backup restored (%d new anime)", NO_BACKUPS = "No backups in ux0:data/anikio/backups",
 		RESTORE_BACKUP = "Restore backup", RESTORE_BACKUP_Q = "Restore this backup?",
 		IMPORT_NOBORU_Q = "Import from NOBORU?", IMPORT_NOBORU_DESC = "Library, reading progress and parsers will be copied.\nDownloaded chapters stay in their original folder.",
 		IMPORT_NOBORU_PARSERS = "Import classic Lua parsers", NOBORU_IMPORTED = "Imported %d manga and %d parsers",
@@ -165,7 +165,7 @@ Language.English = {
 		ABOUT_TAGLINE = "Anime streaming & local video player for PS Vita",
 		CREDITS_AUTHOR = "Author", CREDITS_AI = "developed with AI assistance (Claude, Anthropic)", CREDITS_BASED_ON = "Based on", CREDITS_ENGINE = "Engine", CREDITS_SOURCES = "Sources",
 		CREDITS_SOURCES_TEXT = "Themes and extensions adapted from the keiyoushi (Mihon) project",
-		CREDITS_TRANSLATIONS = "Translations", CREDITS_REVISED = "revised for Otakio",
+		CREDITS_TRANSLATIONS = "Translations", CREDITS_REVISED = "revised for Anikio",
 		CREDITS_SUPPORT = "Support the authors: buy the official releases."
 	}
 }

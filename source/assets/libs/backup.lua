@@ -55,7 +55,8 @@ function Backup.create(opts)
 		settings = {},
 		extensions = {},
 		repos = {},
-		servers = (Servers and Servers.getAll and Servers.getAll()) or {}
+		servers = (Servers and Servers.getAll and Servers.getAll()) or {},
+		trackerLinks = (Trackers and Trackers.exportLinks and Trackers.exportLinks()) or {}
 	}
 	for i, m in ipairs(Database.getAll()) do
 		if canYield and i % 10 == 0 then
@@ -174,6 +175,9 @@ local function restore(path)
 	Settings.save()
 	if type(data.servers) == "table" and #data.servers > 0 and Servers and Servers.replaceAll then
 		Servers.replaceAll(data.servers)
+	end
+	if type(data.trackerLinks) == "table" and Trackers and Trackers.importLinks then
+		Trackers.importLinks(data.trackerLinks)
 	end
 	for _, url in ipairs(data.repos or {}) do
 		Extensions.addRepo(url)

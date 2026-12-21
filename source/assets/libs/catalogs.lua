@@ -1102,6 +1102,8 @@ local function settingInfo(task)
 	elseif task == "MediaServers" then
 		local n = Servers and #Servers.getAll() or 0
 		return n == 1 and "1 server" or (tostring(n) .. " servers")
+	elseif task == "Trackers" then
+		return Trackers and Trackers.connectedSummary and Trackers.connectedSummary() or "Not connected"
 	elseif task == "EditCategories" then
 		local n = #Database.getCategories()
 		return string.format(n == 1 and L().N_CATEGORY or L().N_CATEGORIES, n)
@@ -1199,9 +1201,9 @@ local function drawCredits(y)
 	UI.text(FONT16, X0 + 24, y + 58, L().ABOUT_TAGLINE, COLOR_FONT, w - 48)
 	Graphics.fillRect(X0 + 24, X1 - 24, y + 88, y + 89, COLOR_DIVIDER)
 	local sections = {
-		{L().CREDITS_AUTHOR, "Garryth69 · " .. L().CREDITS_AI},
-		{L().CREDITS_BASED_ON, "NOBORU — Creckeryop"},
-		{L().CREDITS_ENGINE, "lpp-vita (Rinnegatamante, Creckeryop) · VitaSDK · vita2d (xerpi)", "LuaJIT · curl · OpenSSL · libwebp"},
+		{L().CREDITS_AUTHOR, "basitalitech · " .. L().CREDITS_AI},
+		{L().CREDITS_BASED_ON, "Otakio (Garryth69) · NOBORU (Creckeryop)"},
+		{L().CREDITS_ENGINE, "lpp-vita · FFmpeg-vita (SceVideodec / SceAudiodec) · VitaSDK · vita2d", "LuaJIT · curl · OpenSSL · libwebp"},
 		{L().CREDITS_SOURCES, L().CREDITS_SOURCES_TEXT},
 		{L().CREDITS_TRANSLATIONS, "SamuEDL (ES) · theHeroGAC, Rinnegatamante (IT) · Samilop Iter (FR)", "lukrynka (DE) · rutantan (PT-BR) · Creckeryop (RU) · " .. L().CREDITS_REVISED},
 	}

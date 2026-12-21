@@ -680,6 +680,10 @@ function Details.draw()
 		if #chaptersList > 0 then
 			subtitle = subtitle .. (subtitle ~= "" and "  ·  " or "") .. string.format(Language[Settings.Language].OTAKIO.N_CHAPTERS or "%d", #chaptersList)
 		end
+		local trackSummary = Trackers and Trackers.getSummary and Trackers.getSummary(selectedManga)
+		if trackSummary then
+			subtitle = subtitle .. (subtitle ~= "" and "  ·  " or "") .. trackSummary
+		end
 		Font.print(FONT16, 88, 70 * M - 22, UI.ellipsize(FONT16, subtitle, 960 - 88 - 88 - 88 - 16), secondTextColor)
 		Graphics.fillRect(0, 88, 0, 90, backgroundColor)
 		Graphics.drawImage(32, 90 * M - 50 - 12, BackIcon.e, textColor)
@@ -749,6 +753,10 @@ function Details.actionsMenu()
 	if Database.check(selectedManga) then
 		items[#items + 1] = {label = O.SET_CATEGORIES, value = "categories"}
 	end
+	if Trackers and Trackers.linkMenu then
+		local trackSub = Trackers.getSummary and Trackers.getSummary(selectedManga) or "Link AniList / MyAnimeList"
+		items[#items + 1] = {label = "Track progress", sub = trackSub, value = "track"}
+	end
 	items[#items + 1] = {label = O.MARK_ALL_READ, value = "allread"}
 	items[#items + 1] = {label = O.MARK_ALL_UNREAD, value = "allunread"}
 	if selectedIndex and chaptersList[selectedIndex] then
@@ -789,6 +797,10 @@ function Details.actionsMenu()
 		local v = item.value
 		if v == "categories" then
 			CategoryEditor.assign(selectedManga)
+		elseif v == "track" then
+			if Trackers and Trackers.linkMenu then
+				Trackers.linkMenu(selectedManga)
+			end
 		elseif v == "allread" then
 			Cache.markChapters(chaptersList, true)
 		elseif v == "allunread" then

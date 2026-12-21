@@ -42,7 +42,19 @@ Timer = {
 }
 System = {
 	getTime = function() return 21, 35, 0 end,
-	getBatteryPercentage = function() return 84 end
+	getBatteryPercentage = function() return 84 end,
+	doesFileExist = function(p) return not tostring(p):find("^uma0:missing", 1, false) end
+}
+local trackerWatchedCalls = 0
+Trackers = {
+	onEpisodeWatched = function() trackerWatchedCalls = trackerWatchedCalls + 1 end
+}
+local mockResumedFromSleep = false
+local mockOnline = true
+Threads = {
+	isOnline = function() return mockOnline end,
+	remove = function() end,
+	insertTask = function() end
 }
 Settings = {
 	MaxVideoHeight = 720,
@@ -72,7 +84,11 @@ Player = {
 	setVolume = function(v) mockVol = v end,
 	keepAwake = function() keepAwakeCalls = keepAwakeCalls + 1 end,
 	getState = function() return mockState end,
-	getInfo = function() return { positionMs = mockPos, durationMs = mockDur, bufferedMs = mockPos + 30000, width = 1280, height = 720, vCodec = "h264_vita", fps = 24 } end,
+	getInfo = function()
+		local r = mockResumedFromSleep
+		mockResumedFromSleep = false
+		return { positionMs = mockPos, durationMs = mockDur, bufferedMs = mockPos + 30000, width = 1280, height = 720, vCodec = "h264_vita", fps = 24, resumedFromSleep = r }
+	end,
 	draw = function() end
 }
 
@@ -168,5 +184,29 @@ VideoPlayer.input(0, SCE_CTRL_CIRCLE, {}, {})
 eq(AppMode, MENU, "Circle exits to MENU")
 eq(eps[1].Watched, true, "episode auto-marked Watched at >= 85%")
 eq(eps[1].WatchedMs, math.floor(mockDur * 0.90), "resume timestamp persisted")
+eq(trackerWatchedCalls, 1, "fires Trackers.onEpisodeWatched once when crossing >=85%")
+
+-- Phase 6: Sleep/wake auto-reopens network stream at saved timestamp
+local openCalls = 0
+local origOpen = Player.open
+Player.open = function(url, opts)
+	openCalls = openCalls + 1
+	return origOpen(url, opts)
+end
+VideoPlayer.load({ { Name = "Ep 3", WatchedMs = 120000, DurationMs = mockDur } }, 1, {
+	streams = { { url = "https://cdn.example/ep3_720.m3u8", quality = "720p", server = "S1" } }
+})
+eq(openCalls, 1, "initial open count = 1")
+mockResumedFromSleep = true
+VideoPlayer.update()
+eq(openCalls, 2, "reopens network stream cleanly after wake from sleep")
+
+-- Phase 6: Unmounted uma0: local file fails cleanly without calling Player.open
+local beforeUma0 = openCalls
+VideoPlayer.load({ { Name = "Local Ep", WatchedMs = 0, DurationMs = mockDur } }, 1, {
+	streams = { { url = "uma0:missing/ep1.mp4", quality = "Local", server = "Local" } }
+})
+eq(openCalls, beforeUma0, "does not invoke native Player.open on unmounted uma0: file")
+VideoPlayer.close()
 
 print("test_player.lua: ALL PASSED")

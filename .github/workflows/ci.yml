@@ -21,8 +21,19 @@ jobs:
         run: python3 tools/check_syntax.py
       - name: Sandbox enforcement test
         run: python3 tools/tests/test_system_sandbox.py
-      - name: Anime core Lua tests (HLS, subtitles, extractors, player, pipeline)
-        run: python3 tools/run_lua.py tools/tests/test_hls.lua tools/tests/test_subtitles.lua tools/tests/test_extractors.lua tools/tests/test_player.lua tools/tests/test_anime_pipeline.lua
+      - name: Anime core & Phase 6 Lua tests
+        run: >
+          python3 tools/run_lua.py
+          tools/tests/test_hls.lua
+          tools/tests/test_subtitles.lua
+          tools/tests/test_extractors.lua
+          tools/tests/test_player.lua
+          tools/tests/test_anime_pipeline.lua
+          tools/tests/test_import_video.lua
+          tools/tests/test_epsaver.lua
+          tools/tests/test_servers.lua
+          tools/tests/test_trackers.lua
+          tools/tests/test_appupdate.lua
       - name: Build Anikio VPK
         run: python3 tools/build_vpk.py --name Anikio-CI.vpk
       - uses: actions/upload-artifact@v4

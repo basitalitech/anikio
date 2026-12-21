@@ -75,7 +75,7 @@ def install_app(p):
     if fail or not os.path.isfile(os.path.join(rp, "sce_sys", "param.sfo")):
         return True  # the promoter reports success either way
     title = sfo_values(os.path.join(rp, "sce_sys", "param.sfo"))["TITLE_ID"]
-    if title == "OTAK00002":
+    if title == "ANIK00002":
         return True  # the updater itself is running
     dest = os.path.join(tmp, "ux0", "app", title)
     shutil.rmtree(dest, ignore_errors=True)
@@ -144,8 +144,8 @@ bars = L.eval("BARS")
 print("progress bar (%):", sorted(set(bars[i] for i in range(1, len(bars) + 1))))
 for line in log:
     print(" ", line)
-res = os.path.join(tmp, "ux0", "data", "otakio", "update_result.txt")
+res = os.path.join(tmp, "ux0", "data", "anikio", "update_result.txt")
 print("result file:", open(res).read() if os.path.exists(res) else None)
-print("update dir left:", os.path.isdir(os.path.join(tmp, "ux0", "data", "otakio", "update")))
-inst = os.path.join(tmp, "ux0", "app", "OTAK00001", "sce_sys", "param.sfo")
-print("installed Otakio APP_VER:", sfo_values(inst)["APP_VER"] if os.path.exists(inst) else None)
+print("update dir left:", os.path.isdir(os.path.join(tmp, "ux0", "data", "anikio", "update")))
+inst = os.path.join(tmp, "ux0", "app", "ANIK00001", "sce_sys", "param.sfo")
+print("installed Anikio APP_VER:", sfo_values(inst)["APP_VER"] if os.path.exists(inst) else None)

@@ -14,6 +14,7 @@ local closeFile = System and System.closeFile or nil
 local readFile = System and System.readFile or nil
 local writeFile = System and System.writeFile or nil
 local sizeFile = System and System.sizeFile or nil
+local seekFile = System and System.seekFile or nil
 local renameFile = System and System.rename or nil
 
 local function fileSize(path)
@@ -51,8 +52,8 @@ local function appendFile(destPath, srcPath)
 	if not dst then
 		return false
 	end
-	if System.seekFile then
-		System.seekFile(dst, 0, END)
+	if seekFile then
+		seekFile(dst, 0, END)
 	end
 	writeFile(dst, data, #data)
 	closeFile(dst)
@@ -232,10 +233,21 @@ local function downloadSubtitles(subTracks, dirPath)
 	return saved
 end
 
+local function isDriveMounted(path)
+	local drive = tostring(path or ""):match("^([a-zA-Z0-9]+:)")
+	if not drive or drive == "ux0:" then
+		return true
+	end
+	return doesDirExist(drive) or doesDirExist(drive .. "data/anikio")
+end
+
 ---Downloads an anime episode (HLS segments or direct MP4 + sidecar subtitles) into `dirPath`.
 ---Must be called inside a ChapterSaver download coroutine.
 ---Returns `true, meta` on success or `false, errMsg` on failure.
 function EpisodeSaver.downloadEpisode(episode, dirPath)
+	if not isDriveMounted(dirPath) then
+		return false, "Storage drive is not mounted"
+	end
 	if not doesDirExist(dirPath) then
 		createDirectory(dirPath)
 	end
@@ -317,6 +329,9 @@ function EpisodeSaver.downloadEpisode(episode, dirPath)
 		local totalSegs = #media.segments
 		local localSegNames = {}
 		for i, seg in ipairs(media.segments) do
+			if not isDriveMounted(dirPath) then
+				return false, "Storage unmounted during download"
+			end
 			local segName = string.format("seg_%04d.ts", i)
 			local segPath = dirPath .. "/" .. segName
 			localSegNames[i] = segName
@@ -384,35 +399,37 @@ function EpisodeSaver.getLocalStream(episode, driveHint)
 	local k = ChapterSaver.getKey(episode)
 	local drives = driveHint and {driveHint} or {"ux0", "uma0"}
 	for _, drv in ipairs(drives) do
-		local dir = drv .. ":data/anikio/chapters/" .. k
-		local metaPath = dir .. "/episode.dat"
-		if doesFileExist(metaPath) and FS and FS.loadTable then
-			local meta = FS.loadTable(metaPath)
-			if type(meta) == "table" and type(meta.videoFile) == "string" then
-				local videoPath = dir .. "/" .. meta.videoFile
-				if doesFileExist(videoPath) then
-					local subs = {}
-					for _, s in ipairs(meta.subtitles or {}) do
-						local subPath = s.file and (dir .. "/" .. s.file) or nil
-						local text = subPath and FS.read and FS.read(subPath) or nil
-						if text and text ~= "" then
-							subs[#subs + 1] = {
-								label = s.label or "Subtitles",
-								lang = s.lang or "",
-								format = s.format or "vtt",
-								text = text
-							}
+		if drv ~= "uma0" or doesDirExist("uma0:data/anikio") then
+			local dir = drv .. ":data/anikio/chapters/" .. k
+			local metaPath = dir .. "/episode.dat"
+			if doesFileExist(metaPath) and FS and FS.loadTable then
+				local meta = FS.loadTable(metaPath)
+				if type(meta) == "table" and type(meta.videoFile) == "string" then
+					local videoPath = dir .. "/" .. meta.videoFile
+					if doesFileExist(videoPath) then
+						local subs = {}
+						for _, s in ipairs(meta.subtitles or {}) do
+							local subPath = s.file and (dir .. "/" .. s.file) or nil
+							local text = subPath and FS.read and FS.read(subPath) or nil
+							if text and text ~= "" then
+								subs[#subs + 1] = {
+									label = s.label or "Subtitles",
+									lang = s.lang or "",
+									format = s.format or "vtt",
+									text = text
+								}
+							end
 						end
+						return {
+							url = videoPath,
+							format = meta.format or "mp4",
+							server = "Downloaded",
+							quality = meta.quality or "Offline",
+							durationMs = meta.durationMs or 0,
+							subtitles = subs,
+							offline = true
+						}
 					end
-					return {
-						url = videoPath,
-						format = meta.format or "mp4",
-						server = "Downloaded",
-						quality = meta.quality or "Offline",
-						durationMs = meta.durationMs or 0,
-						subtitles = subs,
-						offline = true
-					}
 				end
 			end
 		end

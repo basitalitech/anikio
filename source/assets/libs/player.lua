@@ -6,6 +6,7 @@ VideoPlayer = {}
 
 local getTime = System and System.getTime or nil
 local getBattery = System and System.getBatteryPercentage or nil
+local doesFileExist = System and System.doesFileExist or nil
 
 local STATE = {
 	IDLE = "idle",
@@ -26,6 +27,12 @@ local subIdx = 0
 local subCues = {}
 local subDownloadBuf = nil
 local subDownloadFormat = nil
+local subDownloadKey = nil
+local reconnectAttempts = 0
+local reconnectTimer = nil
+local pendingSleepResume = false
+local MAX_AUTO_RECONNECTS = 2
+local RECONNECT_COOLDOWN_MS = 3000
 
 local pendingStreams = nil
 local status = STATE.IDLE
@@ -126,14 +133,27 @@ local function saveProgress()
 	if Servers and Servers.reportProgress then
 		pcall(Servers.reportProgress, ep, positionMs, durationMs, ep.Watched)
 	end
+	if ep.Watched and not ep._trackerSynced and Trackers and Trackers.onEpisodeWatched then
+		ep._trackerSynced = true
+		pcall(Trackers.onEpisodeWatched, ep)
+	end
+end
+
+---Cancels any in-flight subtitle download task cleanly.
+local function cancelPendingSubtitle()
+	if subDownloadKey and Threads and Threads.remove then
+		pcall(Threads.remove, subDownloadKey)
+	end
+	subDownloadKey = nil
+	subDownloadBuf = nil
+	subDownloadFormat = nil
 end
 
 ---Loads a subtitle track by index (supports inline `text` or remote `url` via Threads).
 local function loadSubtitleTrack(idx)
+	cancelPendingSubtitle()
 	subIdx = idx or 0
 	subCues = {}
-	subDownloadBuf = nil
-	subDownloadFormat = nil
 	if subIdx <= 0 or not subTracks[subIdx] then
 		return
 	end
@@ -143,7 +163,8 @@ local function loadSubtitleTrack(idx)
 	elseif type(tr.url) == "string" and tr.url ~= "" and Threads and Threads.insertTask then
 		subDownloadBuf = { string = "" }
 		subDownloadFormat = tr.format or tr.url
-		Threads.insertTask("anikio_sub_" .. tostring(tr.url), {
+		subDownloadKey = "anikio_sub_" .. tostring(tr.url)
+		Threads.insertTask(subDownloadKey, {
 			Type = "StringRequest",
 			Link = tr.url,
 			Table = subDownloadBuf,
@@ -153,12 +174,26 @@ local function loadSubtitleTrack(idx)
 	end
 end
 
+local function isNetworkStream(s)
+	return type(s) == "table" and type(s.url) == "string" and s.url:match("^https?://") ~= nil
+end
+
 ---Starts playback of the currently selected stream candidate.
-local function openCurrentStream(resumeMs)
+local function openCurrentStream(resumeMs, keepReconnectCount)
 	local s = streams[streamIdx]
 	if not s or not s.url then
 		status = STATE.ERROR
 		errorMsg = "No playable video stream available"
+		showOsd()
+		return
+	end
+	if not keepReconnectCount then
+		reconnectAttempts = 0
+	end
+	pendingSleepResume = false
+	if type(s.url) == "string" and s.url:find("^uma0:") and doesFileExist and not doesFileExist(s.url) then
+		status = STATE.ERROR
+		errorMsg = "External storage (uma0:) is not mounted"
 		showOsd()
 		return
 	end
@@ -234,6 +269,11 @@ function VideoPlayer.load(epList, index, opts)
 	if not lastTapTimer then
 		lastTapTimer = Timer.new()
 	end
+	if not reconnectTimer then
+		reconnectTimer = Timer.new()
+	end
+	reconnectAttempts = 0
+	pendingSleepResume = false
 	lastTapX = nil
 	volFeedbackActive = false
 	seekFeedbackText = nil
@@ -259,6 +299,7 @@ end
 
 function VideoPlayer.close()
 	saveProgress()
+	cancelPendingSubtitle()
 	if PlayerSheet.isOpen() then
 		PlayerSheet.close()
 	end
@@ -267,6 +308,10 @@ function VideoPlayer.close()
 	end
 	status = STATE.IDLE
 	subCues = {}
+	subTracks = {}
+	reconnectAttempts = 0
+	pendingSleepResume = false
+	collectgarbage("collect")
 	AppMode = MENU
 end
 
@@ -321,6 +366,12 @@ local function stepEpisode(delta)
 		return
 	end
 	saveProgress()
+	cancelPendingSubtitle()
+	if Player and Player.close then
+		pcall(Player.close)
+	end
+	subCues = {}
+	collectgarbage("collect")
 	epIndex = nextIdx
 	positionMs = episodes[epIndex].WatchedMs or 0
 	durationMs = episodes[epIndex].DurationMs or 0
@@ -477,10 +528,40 @@ function VideoPlayer.update()
 				if info.error and info.error ~= "" then
 					errorMsg = info.error
 				end
+				if info.resumedFromSleep then
+					saveProgress()
+					if isNetworkStream(streams[streamIdx]) then
+						pendingSleepResume = true
+						if reconnectTimer then
+							Timer.reset(reconnectTimer)
+						end
+					end
+				end
 			end
+		end
+		if status == STATE.PLAYING then
+			reconnectAttempts = 0
 		end
 		if status ~= prevStatus and ExtLog then
 			pcall(ExtLog, "player state: " .. tostring(prevStatus) .. " -> " .. tostring(status) .. (errorMsg and (" (" .. tostring(errorMsg) .. ")") or ""))
+		end
+	end
+
+	-- Sleep/wake or Wi-Fi drop recovery for network streams
+	local curStream = streams[streamIdx]
+	local online = not (Threads and Threads.isOnline) or Threads.isOnline()
+	if pendingSleepResume and isNetworkStream(curStream) and online then
+		pendingSleepResume = false
+		if ExtLog then pcall(ExtLog, "player: reopening stream after sleep at " .. tostring(positionMs) .. "ms") end
+		openCurrentStream(positionMs, true)
+	elseif status == STATE.ERROR and isNetworkStream(curStream) and reconnectAttempts < MAX_AUTO_RECONNECTS and online then
+		if not reconnectTimer or Timer.getTime(reconnectTimer) >= RECONNECT_COOLDOWN_MS then
+			reconnectAttempts = reconnectAttempts + 1
+			if reconnectTimer then
+				Timer.reset(reconnectTimer)
+			end
+			if ExtLog then pcall(ExtLog, "player: auto-reconnect attempt " .. tostring(reconnectAttempts) .. " at " .. tostring(positionMs) .. "ms") end
+			openCurrentStream(positionMs, true)
 		end
 	end
 

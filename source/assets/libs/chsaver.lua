@@ -70,7 +70,15 @@ function ChapterSaver.update()
 	if not currentTask then
 		currentTask = table.remove(orderList, 1)
 		are_saved_chapters_updated = false
-		if currentTask.Type == "Download" and getFreeSpace("ux0:") < 40 * 1024 * 1024 then
+		local drive = currentTask.Drive or "ux0"
+		if currentTask.Type == "Download" and drive == "uma0" and not doesDirExist("uma0:data/anikio") then
+			Notifications.push("External storage (uma0:) is not mounted")
+			DownloadHistory.add(currentTask, "failed")
+			Downloading[currentTask.Key] = nil
+			currentTask = nil
+			return
+		end
+		if currentTask.Type == "Download" and getFreeSpace(drive .. ":") < 40 * 1024 * 1024 then
 			if not is_notifyied then
 				Notifications.push(Language[Settings.Language].NOTIFICATIONS.NO_SPACE_LEFT)
 				is_notifyied = true

@@ -114,6 +114,7 @@ local settingsListTree = {
 	"Catalogs",
 	"ExtensionsSettings",
 	"MediaServers",
+	"Trackers",
 	"Reader",
 	"Controls",
 	"Network",
@@ -592,6 +593,11 @@ SettingsFunctions = {
 	MediaServers = function()
 		if Servers and Servers.menu then
 			Servers.menu()
+		end
+	end,
+	Trackers = function()
+		if Trackers and Trackers.settingsMenu then
+			Trackers.settingsMenu()
 		end
 	end,
 	CheckExtUpdatesAtStart = function()

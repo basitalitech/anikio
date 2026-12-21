@@ -169,6 +169,14 @@ end
 ---Gives folder & video list of opened directory.
 ---Table elements: {`name`: string, `directory`: boolean, `active`: boolean, `size`: number}
 function Import.listDir()
+	local realNow = normalizePath(currentPath)
+	if realNow:find("^uma0:") and not doesDirExist("uma0:") then
+		currentPath = rootPath
+		directoryList = nil
+		if Notifications and Notifications.push then
+			Notifications.push("External storage (uma0:) unmounted")
+		end
+	end
 	if directoryList == nil then
 		local realDir = normalizePath(currentPath)
 		local list = listDirectory(realDir) or {}
@@ -227,6 +235,14 @@ function Import.go(item)
 		directoryList = nil
 	elseif Import.isVideoFile(item.name) then
 		local realDir = normalizePath(currentPath)
+		if realDir:find("^uma0:") and not doesDirExist("uma0:") then
+			currentPath = rootPath
+			directoryList = nil
+			if Notifications and Notifications.push then
+				Notifications.push("External storage (uma0:) unmounted")
+			end
+			return
+		end
 		local entries = listDirectory(realDir) or {}
 		local episodes = Import.buildEpisodeList(realDir, entries)
 		local selectedIdx = 1

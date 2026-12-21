@@ -90,8 +90,14 @@ function Http.request(options)
 		Cookie = options.cookie,
 		WantResponse = true
 	}
-	if options.method == "POST" then
-		task.HttpMethod = POST_METHOD
+	if options.method == "POST" or options.method == "PUT" or options.method == "PATCH" then
+		if options.method == "PUT" and PUT_METHOD then
+			task.HttpMethod = PUT_METHOD
+		elseif options.method == "PATCH" and PATCH_METHOD then
+			task.HttpMethod = PATCH_METHOD
+		else
+			task.HttpMethod = POST_METHOD
+		end
 		local body = options.body or ""
 		if type(body) == "table" then
 			if options.contentType == "json" then
