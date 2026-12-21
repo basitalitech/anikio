@@ -38,6 +38,8 @@ jobs:
           tools/tests/test_servers.lua
           tools/tests/test_trackers.lua
           tools/tests/test_appupdate.lua
+          tools/tests/test_ui_polish.lua
+          tools/tests/test_diag.lua
       - name: Build release VPK & checksum
         run: |
           python3 tools/build_vpk.py

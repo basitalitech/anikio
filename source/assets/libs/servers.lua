@@ -1,4 +1,4 @@
----Anikio Self-Hosted Media Servers (Phase 4B):
+---Anikio Self-Hosted Media Servers:
 ---  * Jellyfin & Emby connector (auth, libraries, shows/episodes, artwork, Vita-safe H.264/AAC Device Profile, watch-progress sync)
 ---  * Generic Local HTTP directory index & WebDAV connector (with optional Basic Auth + sidecar .vtt/.srt matching)
 ---Each configured server registers itself as a native Anikio Parser so it works across Browse, Search, Library, Details, Player, and Downloads.
@@ -8,7 +8,7 @@ local DATA_PATH = (Config and Config.DATA or "ux0:data/anikio/") .. "servers.dat
 local CLIENT_NAME = "Anikio"
 local DEVICE_NAME = "PlayStation Vita"
 local DEVICE_ID = "anikio-psvita-01"
-local CLIENT_VER = (Config and Config.VERSION_NAME) or "0.1.0"
+local CLIENT_VER = (Config and Config.VERSION_NAME) or "1.0.0"
 
 local servers = {}
 local serverById = {}

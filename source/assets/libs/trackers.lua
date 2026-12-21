@@ -1,4 +1,4 @@
----Anikio Watch-Progress Trackers (Phase 6):
+---Anikio Watch-Progress Trackers:
 ---  * AniList (GraphQL API v2 via POST JSON + Bearer token)
 ---  * MyAnimeList (API v2 via REST + OAuth2 Bearer token & optional refresh token)
 ---Supports Vita-friendly token-file import (ux0:data/anikio/anilist_token.txt & mal_token.txt),

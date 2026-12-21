@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Reproducible VitaSDK build helper for Anikio's custom lpp-vita engine (Option A).
-# Requires: VITASDK installed (e.g. /home/basitali/vitasdk), git, make, pkg-config.
+# Reproducible VitaSDK build helper for Anikio's custom lpp-vita engine.
+# Requires: VITASDK installed (e.g. /usr/local/vitasdk), git, make, pkg-config.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

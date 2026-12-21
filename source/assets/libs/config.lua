@@ -2,7 +2,7 @@
 Config = {
 	APP_NAME = "Anikio",
 	VERSION = 1.0,
-	VERSION_NAME = "1.0.0-rc1",
+	VERSION_NAME = "1.0.0",
 	TITLE_ID = "ANIK00001",
 	-- helper title that installs updates while Anikio is closed (source/updater/)
 	UPDATER_TITLE_ID = "ANIK00002",

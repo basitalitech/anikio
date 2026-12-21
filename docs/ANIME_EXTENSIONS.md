@@ -1,12 +1,14 @@
-# Writing an Anikio Anime Extension
+# Writing an Anikio Extension
 
-Anikio extensions are sandboxed Lua scripts (mirroring Otakio / Aniyomi). Release VPKs ship with **zero built-in content sources**—users add extension repositories (`index.json` with SHA-256 pinning) or copy manual extensions to:
+Anikio extensions are sandboxed Lua scripts (following the Otakio / Aniyomi extension model). Release VPKs ship with **zero built-in content sources** — users add extension repositories (`index.json` with SHA-256 verification) or place manual scripts in:
 
 ```
 ux0:data/anikio/extensions/manual/<name>.lua
 ```
 
 ## Metadata Header
+
+Every extension begins with comment metadata used by extension repositories and the Extensions screen:
 
 ```lua
 -- @id anikio.example
@@ -18,6 +20,8 @@ ux0:data/anikio/extensions/manual/<name>.lua
 ```
 
 ## Parser Contract
+
+An extension creates a `Parser` instance, implements the anime browsing/episode/stream callbacks, and returns it:
 
 ```lua
 local p = Parser:new("Example Anime", "https://example.com", "ENG", "ANIKIO_EXAMPLE", 1)
@@ -56,11 +60,13 @@ end
 return p
 ```
 
+See [docs/sample_extension.lua](sample_extension.lua) for a complete runnable reference extension.
+
 ## Built-in Helpers Available in the Sandbox
 
 - **`Http`**: `get`, `post`, `getDocument`, `getJson`, `encode`, `base64decode` (OpenSSL TLS 1.3 + cookie reuse).
 - **`Html` & `Json`**: Native C HTML/CSS selector parser (`HtmlNative`) and JSON decoder (`JsonNative`).
-- **`HLS`**: `parseMaster`, `pickBestVariant`, `isVitaSafeCodec` (automatically caps to ≤720p 8-bit H.264 on PS Vita).
+- **`HLS`**: `parseMaster`, `pickBestVariant`, `isVitaSafeCodec` (automatically selects Vita-safe ≤720p 8-bit H.264 variants).
 - **`Extractors`**:
   - Built-in host extractors: `jwpacked` (Filemoon / StreamWish / VidHide / Luluvdo / FileLions), `mp4upload`, `streamtape`.
   - Utilities: `Extractors.unpackPacker(js)`, `Extractors.extractFromHtml(html, baseUrl, opts)`, `Extractors.base64Decode(s)`, `Extractors.rc4(data, key)`, `Extractors.aesDecrypt(cipher, key, iv, mode)`.
@@ -72,7 +78,7 @@ return p
 python3 tools/probe_anime.py docs/sample_extension.lua
 ```
 
-## Hard Boundaries
+## Guidelines & Limits
 
-- Never bypass manual CAPTCHAs, Cloudflare Turnstile challenges, logins, or paid DRM.
-- Keep streams ≤720p 8-bit H.264 + AAC for smooth PS Vita hardware decoding (`h264_vita` / `aac_vita`).
+- Never bypass CAPTCHAs, anti-bot challenges, paywalls, or DRM.
+- Prefer streams ≤720p 8-bit H.264 + AAC for smooth PS Vita hardware decoding (`h264_vita` / `aac_vita`). Streams above 720p are blocked by the player to prevent Vita decode stalls.

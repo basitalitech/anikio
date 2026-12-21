@@ -126,7 +126,7 @@ end
 function Diag.startup()
 	local okFw, fw = pcall(getFirmware)
 	local ram, gpu, lua = memoryLine()
-	log(string.format("session: Otakio %s, firmware %s, free RAM %s, free GPU %s, Lua %d KB", Config.VERSION_NAME,
+	log(string.format("session: Anikio %s, firmware %s, free RAM %s, free GPU %s, Lua %d KB", Config.VERSION_NAME,
 		okFw and tostring(fw) or "?", mb(ram), mb(gpu), lua))
 	local fresh, firstTime = newCrashDumps()
 	if not firstTime then
